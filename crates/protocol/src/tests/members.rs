@@ -1,0 +1,57 @@
+use super::*;
+
+#[test]
+fn login_payloads_preserve_identity_and_role_names() {
+    round_trip::<LoginRequest>(json!({"token": "synthetic-web-placeholder"}));
+    round_trip::<LoginResponse>(json!({"member": {"id": 7, "name": "Alex", "role": "member"}}));
+    assert_eq!(round_trip::<Role>(json!("admin")), Role::Admin);
+    assert_eq!(round_trip::<Role>(json!("member")), Role::Member);
+}
+
+#[test]
+fn admin_member_payloads_expose_tokens_only_at_creation() {
+    let member =
+        json!({"id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120});
+    round_trip::<CreateMemberRequest>(json!({"name": "Alex", "role": "member"}));
+    round_trip::<CreateMemberResponse>(json!({
+        "member": member,
+        "web_token": "synthetic-web-placeholder",
+        "ingest_token": "synthetic-ingest-placeholder"
+    }));
+    round_trip::<UpdateMemberResponse>(json!({"member": member}));
+    round_trip::<UpdateMemberRequest>(json!({"name": null, "role": null, "enabled": false}));
+    let partial: UpdateMemberRequest = serde_json::from_value(json!({"enabled": false})).unwrap();
+    assert_eq!(partial.name, None);
+    assert_eq!(partial.role, None);
+    assert_eq!(partial.enabled, Some(false));
+}
+
+#[test]
+fn admin_device_payload_preserves_member_association_and_heartbeat() {
+    round_trip::<AdminDeviceView>(json!({
+        "id": "device-1", "member_id": 7, "device_name": "Collector", "os": "linux",
+        "agent_version": "0.1.0", "is_quota_probe": true, "last_seen_at": 330
+    }));
+}
+
+#[test]
+fn settings_payloads_preserve_visibility_names_and_allow_partial_updates() {
+    assert_eq!(
+        round_trip::<VisibilityMode>(json!("transparent")),
+        VisibilityMode::Transparent
+    );
+    assert_eq!(
+        round_trip::<VisibilityMode>(json!("anonymous_others")),
+        VisibilityMode::AnonymousOthers
+    );
+    round_trip::<SettingsView>(
+        json!({"visibility_mode": "transparent", "probe_stale_minutes": 30}),
+    );
+    round_trip::<UpdateSettingsRequest>(
+        json!({"visibility_mode": "anonymous_others", "probe_stale_minutes": null}),
+    );
+    let partial: UpdateSettingsRequest =
+        serde_json::from_value(json!({"probe_stale_minutes": 15})).unwrap();
+    assert_eq!(partial.visibility_mode, None);
+    assert_eq!(partial.probe_stale_minutes, Some(15));
+}
