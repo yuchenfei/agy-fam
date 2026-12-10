@@ -1,0 +1,590 @@
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, HeaderMap, Request, StatusCode},
+    Router,
+};
+use protocol::*;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use server::{router, BootstrapAdmin, Database};
+use tower::ServiceExt;
+
+const WEB: &str = "synthetic-admin-web";
+const INGEST: &str = "synthetic-admin-ingest";
+
+struct TestServer {
+    _dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+    app: Router,
+}
+
+impl TestServer {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let (db, _) = Database::open(
+            &path,
+            BootstrapAdmin {
+                name: "Test Admin".into(),
+                web_token: Some(WEB.into()),
+                ingest_token: Some(INGEST.into()),
+            },
+        )
+        .unwrap();
+        Self {
+            _dir: dir,
+            path,
+            app: router(db, "https://family.example"),
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        auth: Option<(header::HeaderName, &str)>,
+        body: Option<Value>,
+    ) -> Reply {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some((header, value)) = auth {
+            request = request.header(header, value);
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        Reply {
+            status: parts.status,
+            headers: parts.headers,
+            body: to_bytes(body, 1024 * 1024).await.unwrap().to_vec(),
+        }
+    }
+
+    async fn login(&self, token: &str) -> Reply {
+        self.request(
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({"token": token})),
+        )
+        .await
+    }
+
+    async fn create_member(&self, cookie: &str, name: &str) -> CreateMemberResponse {
+        self.request(
+            "POST",
+            "/api/v1/admin/members",
+            Some((header::COOKIE, cookie)),
+            Some(json!({"name": name, "role": "member"})),
+        )
+        .await
+        .ok_json(StatusCode::CREATED)
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn expect_status(&self, status: StatusCode) {
+        assert_eq!(
+            self.status,
+            status,
+            "{}",
+            String::from_utf8_lossy(&self.body)
+        );
+    }
+
+    fn ok_json<T: DeserializeOwned>(&self, status: StatusCode) -> T {
+        self.expect_status(status);
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn cookie(&self) -> &str {
+        self.expect_status(StatusCode::OK);
+        let cookie = self.headers[header::SET_COOKIE].to_str().unwrap();
+        for flag in ["HttpOnly", "SameSite=Lax", "Path=/", "Secure"] {
+            assert!(cookie.split(';').any(|part| part.trim() == flag));
+        }
+        cookie.split(';').next().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn cookies_authenticate_members_and_logout_revokes_sessions() {
+    let server = TestServer::new();
+    let health = server.request("GET", "/healthz", None, None).await;
+    assert_eq!(
+        health.ok_json::<Value>(StatusCode::OK),
+        json!({"status":"ok"})
+    );
+    server
+        .request("GET", "/", None, None)
+        .await
+        .expect_status(StatusCode::OK);
+    for path in [
+        "/api/v1/auth/me",
+        "/api/v1/dashboard/summary",
+        "/api/v1/admin/settings",
+    ] {
+        server
+            .request("GET", path, None, None)
+            .await
+            .expect_status(StatusCode::UNAUTHORIZED);
+    }
+    server
+        .login(INGEST)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let login = server.login(WEB).await;
+    let cookie = login.cookie();
+    let login_body: LoginResponse = login.ok_json(StatusCode::OK);
+    let me: MemberIdentity = server
+        .request(
+            "GET",
+            "/api/v1/auth/me",
+            Some((header::COOKIE, cookie)),
+            None,
+        )
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(me, login_body.member);
+    assert_eq!(me.role, Role::Admin);
+    let logout = server
+        .request(
+            "POST",
+            "/api/v1/auth/logout",
+            Some((header::COOKIE, cookie)),
+            None,
+        )
+        .await;
+    logout.expect_status(StatusCode::NO_CONTENT);
+    assert!(logout.headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    server
+        .request(
+            "GET",
+            "/api/v1/auth/me",
+            Some((header::COOKIE, cookie)),
+            None,
+        )
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+
+    // The production connection enforces foreign keys and records a valid database.
+    let conn = rusqlite::Connection::open(&server.path).unwrap();
+    let member_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(member_count, 1);
+}
+
+#[tokio::test]
+async fn forbidden_and_disabled_members_cannot_use_privileged_routes() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Test Member").await;
+    let login = server.login(&member.web_token).await;
+    for (method, path) in [
+        ("GET", "/api/v1/admin/members"),
+        ("POST", "/api/v1/admin/members"),
+        ("PATCH", "/api/v1/admin/members/1"),
+        ("GET", "/api/v1/admin/devices"),
+        ("GET", "/api/v1/admin/settings"),
+        ("PATCH", "/api/v1/admin/settings"),
+    ] {
+        server
+            .request(method, path, Some((header::COOKIE, login.cookie())), None)
+            .await
+            .expect_status(StatusCode::FORBIDDEN);
+    }
+    let path = format!("/api/v1/admin/members/{}", member.member.id);
+    server
+        .request(
+            "PATCH",
+            &path,
+            Some((header::COOKIE, admin.cookie())),
+            Some(json!({"enabled":false})),
+        )
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .login(&member.web_token)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .request(
+            "GET",
+            "/api/v1/dashboard/me",
+            Some((header::COOKIE, login.cookie())),
+            None,
+        )
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let bearer = format!("Bearer {}", member.ingest_token);
+    server
+        .request(
+            "POST",
+            "/api/v1/ingest/usage",
+            Some((header::AUTHORIZATION, &bearer)),
+            None,
+        )
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+}
+
+fn usage(device: &str, input: i64) -> Value {
+    json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "device": {"device_id":device,"device_name":"Collector","os":"linux","agent_version":"1.0","is_quota_probe":false},
+        "buckets": [{"source":"new-ultra-source","model":"gemini","bucket_start":chrono::Utc::now().timestamp(),
+            "input_tokens":input, "cached_tokens":2,"output_tokens":3,"thinking_tokens":1,"request_count":1,"est_cost_usd":null}]
+    })
+}
+
+async fn ingest(server: &TestServer, kind: &str, token: &str, body: Value) -> Reply {
+    server
+        .request(
+            "POST",
+            &format!("/api/v1/ingest/{kind}"),
+            Some((header::AUTHORIZATION, &format!("Bearer {token}"))),
+            Some(body),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn usage_retries_replace_buckets_and_update_the_owning_device() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Test Member").await;
+    let mut body = usage("collector", 10);
+    ingest(&server, "usage", WEB, body.clone())
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let first: IngestUsageResponse = ingest(&server, "usage", INGEST, body.clone())
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(first.accepted_buckets, 1);
+    ingest(&server, "usage", &member.ingest_token, body.clone())
+        .await
+        .expect_status(StatusCode::CONFLICT);
+    body["buckets"][0]["input_tokens"] = json!(-1);
+    ingest(&server, "usage", INGEST, body.clone())
+        .await
+        .expect_status(StatusCode::BAD_REQUEST);
+    body["buckets"][0]["input_tokens"] = json!(25);
+    body["device"]["agent_version"] = json!("2.0");
+    for _ in 0..2 {
+        ingest(&server, "usage", INGEST, body.clone())
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    let conn = rusqlite::Connection::open(&server.path).unwrap();
+    let counters = conn
+        .query_row(
+            "SELECT COUNT(*), SUM(input_tokens) FROM usage_buckets",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counters, (1, 25));
+    let devices: Vec<AdminDeviceView> = server
+        .request(
+            "GET",
+            "/api/v1/admin/devices",
+            Some((header::COOKIE, admin.cookie())),
+            None,
+        )
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(devices.len(), 1);
+    assert_eq!(
+        devices[0].member_id,
+        admin.ok_json::<LoginResponse>(StatusCode::OK).member.id
+    );
+    assert_eq!(devices[0].agent_version, "2.0");
+    assert!(devices[0].last_seen_at >= body["buckets"][0]["bucket_start"].as_i64().unwrap());
+}
+
+async fn summary(server: &TestServer, cookie: &str) -> DashboardSummaryResponse {
+    server
+        .request(
+            "GET",
+            "/api/v1/dashboard/summary?range=5h",
+            Some((header::COOKIE, cookie)),
+            None,
+        )
+        .await
+        .ok_json(StatusCode::OK)
+}
+
+async fn settings(server: &TestServer, cookie: &str, patch: Value) -> SettingsView {
+    server
+        .request(
+            "PATCH",
+            "/api/v1/admin/settings",
+            Some((header::COOKIE, cookie)),
+            Some(patch),
+        )
+        .await
+        .ok_json(StatusCode::OK)
+}
+
+#[tokio::test]
+async fn quota_selects_latest_snapshot_per_pool_and_uses_configured_heartbeat_threshold() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let cookie = admin.cookie();
+    let initial = summary(&server, cookie).await;
+    assert!(initial.probe_status.stale);
+    assert_eq!(initial.probe_status.stale_after_minutes, 30);
+    let now = chrono::Utc::now().timestamp();
+    let quota = |captured_at, pools| {
+        json!({"protocol_version":PROTOCOL_VERSION,
+        "device":usage("probe", 0)["device"], "captured_at": captured_at, "pools":pools})
+    };
+    let pool = |name, percent| json!({"pool_name":name, "remaining_5h_pct":percent, "remaining_7d_pct":90.0});
+    let result: IngestQuotaResponse = ingest(
+        &server,
+        "quota",
+        INGEST,
+        quota(now, vec![pool("Gemini", 0.0), pool("Claude", 80.0)]),
+    )
+    .await
+    .ok_json(StatusCode::OK);
+    assert_eq!(result.accepted_pools, 2);
+    ingest(
+        &server,
+        "quota",
+        INGEST,
+        quota(now - 60, vec![pool("Gemini", 40.0)]),
+    )
+    .await
+    .expect_status(StatusCode::OK);
+    ingest(
+        &server,
+        "quota",
+        INGEST,
+        quota(now + 1, vec![pool("Gemini", 101.0)]),
+    )
+    .await
+    .expect_status(StatusCode::BAD_REQUEST);
+    let fresh = summary(&server, cookie).await;
+    assert!(!fresh.probe_status.stale);
+    assert_eq!(fresh.probe_status.device_id.as_deref(), Some("probe"));
+    assert_eq!(fresh.quota_pools.len(), 2);
+    let gemini = fresh
+        .quota_pools
+        .iter()
+        .find(|p| p.snapshot.pool_name == "Gemini")
+        .unwrap();
+    assert_eq!(gemini.captured_at, now);
+    assert_eq!(gemini.snapshot.remaining_5h_pct, Some(0.0));
+    rusqlite::Connection::open(&server.path)
+        .unwrap()
+        .execute("UPDATE devices SET last_seen_at = ?1", [now - 120])
+        .unwrap();
+    assert!(!summary(&server, cookie).await.probe_status.stale);
+    let config = settings(&server, cookie, json!({"probe_stale_minutes":1})).await;
+    assert_eq!(config.probe_stale_minutes, 1);
+    assert!(summary(&server, cookie).await.probe_status.stale);
+}
+
+#[tokio::test]
+async fn anonymous_summary_aggregates_others_and_personal_breakdowns_stay_scoped() {
+    let server = TestServer::new();
+    let login = server.login(WEB).await;
+    let admin = login.cookie();
+    let bob = server.create_member(admin, "Private Bob").await;
+    let carol = server.create_member(admin, "Private Carol").await;
+    for (token, device, input) in [
+        (INGEST, "admin-device", 5),
+        (&bob.ingest_token, "bob-device", 11),
+        (&carol.ingest_token, "carol-device", 12),
+    ] {
+        ingest(&server, "usage", token, usage(device, input))
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    ingest(
+        &server,
+        "quota",
+        &bob.ingest_token,
+        json!({
+            "protocol_version": PROTOCOL_VERSION,
+            "device": usage("bob-device", 0)["device"],
+            "captured_at": chrono::Utc::now().timestamp(),
+            "pools": [{"pool_name":"Gemini", "remaining_5h_pct":20.0}]
+        }),
+    )
+    .await
+    .expect_status(StatusCode::OK);
+    let transparent = summary(&server, admin).await;
+    assert_eq!(transparent.visibility_mode, VisibilityMode::Transparent);
+    assert_eq!(
+        transparent.probe_status.device_id.as_deref(),
+        Some("bob-device")
+    );
+    assert_eq!(
+        transparent.quota_pools[0].source_device_id.as_deref(),
+        Some("bob-device")
+    );
+    assert_eq!(transparent.members.len(), 3);
+    assert!(transparent
+        .members
+        .iter()
+        .any(|m| m.member_id == Some(bob.member.id)
+            && m.member_name.as_deref() == Some("Private Bob")));
+    settings(
+        &server,
+        admin,
+        json!({"visibility_mode":"anonymous_others"}),
+    )
+    .await;
+    let anon = summary(&server, admin).await;
+    assert_eq!(anon.visibility_mode, VisibilityMode::AnonymousOthers);
+    assert_eq!(anon.members.len(), 2);
+    assert_eq!(anon.probe_status.device_id, None);
+    assert_eq!(anon.quota_pools[0].source_device_id, None);
+    assert_eq!(anon.quota_pools[0].snapshot.remaining_5h_pct, Some(20.0));
+    let others = anon.members.iter().find(|m| !m.is_self).unwrap();
+    assert_eq!(
+        (
+            others.member_id,
+            others.member_name.as_deref(),
+            others.totals.input_tokens
+        ),
+        (None, None, 23)
+    );
+    let bob_login = server.login(&bob.web_token).await;
+    let bob_summary = summary(&server, bob_login.cookie()).await;
+    assert_eq!(
+        bob_summary
+            .members
+            .iter()
+            .find(|m| m.is_self)
+            .unwrap()
+            .member_id,
+        Some(bob.member.id)
+    );
+    let personal: DashboardMeResponse = server
+        .request(
+            "GET",
+            "/api/v1/dashboard/me?range=7d",
+            Some((header::COOKIE, bob_login.cookie())),
+            None,
+        )
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(personal.totals.input_tokens, 11);
+    assert_eq!(personal.by_source[0].source, "new-ultra-source");
+    assert_eq!(personal.by_model[0].model, "gemini");
+    assert_eq!(personal.by_device[0].device_id, "bob-device");
+    assert_eq!(personal.time_series[0].totals.input_tokens, 11);
+    server
+        .request(
+            "GET",
+            "/api/v1/dashboard/me?range=bad",
+            Some((header::COOKIE, bob_login.cookie())),
+            None,
+        )
+        .await
+        .expect_status(StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn rotation_replaces_both_tokens_and_revokes_existing_cookies() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Before").await;
+    let login = server.login(&member.web_token).await;
+    let path = format!(
+        "/api/v1/admin/members/{}?rotate_tokens=true",
+        member.member.id
+    );
+    let rotated: CreateMemberResponse = server
+        .request(
+            "PATCH",
+            &path,
+            Some((header::COOKIE, admin.cookie())),
+            Some(json!({"name":"After"})),
+        )
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(rotated.member.id, member.member.id);
+    assert_eq!(rotated.member.name, "After");
+    assert_ne!(rotated.web_token, member.web_token);
+    assert_ne!(rotated.ingest_token, member.ingest_token);
+    server
+        .login(&member.web_token)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .login(&rotated.web_token)
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .request(
+            "GET",
+            "/api/v1/auth/me",
+            Some((header::COOKIE, login.cookie())),
+            None,
+        )
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    ingest(&server, "usage", &member.ingest_token, usage("device", 1))
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    ingest(&server, "usage", &rotated.ingest_token, usage("device", 1))
+        .await
+        .expect_status(StatusCode::OK);
+    let all: Vec<AdminMemberView> = server
+        .request(
+            "GET",
+            "/api/v1/admin/members",
+            Some((header::COOKIE, admin.cookie())),
+            None,
+        )
+        .await
+        .ok_json(StatusCode::OK);
+    assert!(all.contains(&rotated.member));
+}
+
+#[tokio::test]
+async fn install_guide_requires_login_and_generates_three_commands() {
+    let server = TestServer::new();
+    let path = "/api/v1/dashboard/install-guide";
+    server
+        .request("GET", path, None, None)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let login = server.login(WEB).await;
+    let guide: InstallGuideResponse = server
+        .request("GET", path, Some((header::COOKIE, login.cookie())), None)
+        .await
+        .ok_json(StatusCode::OK);
+    for command in [&guide.macos_command, &guide.linux_command] {
+        assert!(command.contains("https://family.example/install.sh"));
+        assert!(command.contains("--token"));
+    }
+    assert!(guide
+        .windows_command
+        .contains("https://family.example/install.ps1"));
+    assert!(guide.windows_command.contains("-Token"));
+}

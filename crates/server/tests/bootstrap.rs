@@ -1,0 +1,51 @@
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+#[test]
+fn startup_initializes_wal_and_logs_generated_credentials_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    // A bad bind address lets startup finish initializing the DB, then exit.
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_server"))
+            .env("DATABASE_PATH", &path)
+            .env("BIND_ADDR", "invalid-bind-address")
+            .env("ADMIN_NAME", "Synthetic admin")
+            .env_remove("ADMIN_WEB_TOKEN")
+            .env_remove("ADMIN_INGEST_TOKEN")
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert!(path.is_file(), "startup must initialize the database");
+    let first_log = String::from_utf8(first.stderr).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(
+        conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    let (name, web, ingest): (String, String, String) = conn.query_row(
+        "SELECT name, web_token_hash, ingest_token_hash FROM members WHERE role='admin' AND enabled=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(name, "Synthetic admin");
+    for (label, hash) in [("ADMIN_WEB_TOKEN", web), ("ADMIN_INGEST_TOKEN", ingest)] {
+        let prefix = format!("{label}=");
+        let token = first_log
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap();
+        assert_eq!(hash, hex::encode(Sha256::digest(token.as_bytes())));
+    }
+    let second_log = String::from_utf8(run().stderr).unwrap();
+    assert!(!second_log.contains("ADMIN_WEB_TOKEN="));
+    assert!(!second_log.contains("ADMIN_INGEST_TOKEN="));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM members", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}

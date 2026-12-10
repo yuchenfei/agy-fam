@@ -1,1 +1,36 @@
-fn main() {}
+use std::{env, path::PathBuf};
+
+use server::{router, BootstrapAdmin, Database};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = env::var_os("DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("data/agy-fam.db"));
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let public_url = env::var("PUBLIC_URL").unwrap_or_else(|_| "http://localhost:8080".into());
+    let (db, generated) = Database::open(
+        path,
+        BootstrapAdmin {
+            name: env::var("ADMIN_NAME").unwrap_or_else(|_| "Admin".into()),
+            web_token: env::var("ADMIN_WEB_TOKEN").ok(),
+            ingest_token: env::var("ADMIN_INGEST_TOKEN").ok(),
+        },
+    )?;
+    if let Some(token) = generated.web_token {
+        eprintln!("ADMIN_WEB_TOKEN={token}");
+    }
+    if let Some(token) = generated.ingest_token {
+        eprintln!("ADMIN_INGEST_TOKEN={token}");
+    }
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    eprintln!("Listening on {}", listener.local_addr()?);
+    axum::serve(listener, router(db, &public_url)).await?;
+    Ok(())
+}
