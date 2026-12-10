@@ -57,16 +57,36 @@ function Install({ expired }: { expired: () => void }) {
     { os: 'Linux', shell: '终端', command: data.linux_command },
     { os: 'Windows', shell: 'PowerShell', command: data.windows_command },
   ]
+  const commonCommands = [
+    ['Ubuntu / Linux 探针模式安装', `${data.linux_command} -s -- --probe`],
+    ['查看客户端状态', '~/.local/bin/agy-agent status'],
+    ['手动同步', '~/.local/bin/agy-agent sync'],
+    ['查看配置', '~/.local/bin/agy-agent config show'],
+    ['开启额度探针（关闭时改用 false）', '~/.local/bin/agy-agent config set --probe true'],
+    ['开启管理员 Hermes 独立试点统计', '~/.local/bin/agy-agent config set --hermes-pilot true'],
+    ['自更新客户端', '~/.local/bin/agy-agent update'],
+    ['卸载清理', '~/.local/bin/agy-agent uninstall'],
+  ]
   return <div className="stack">
     <p className="muted">在新设备上运行对应命令，并按提示输入管理员发放的设备上报 Token。</p>
     {commands.map(({ os, shell, command }) => <section className="panel" key={os}>
       <div className="section-heading"><div><h2>{os}</h2><p className="muted">{shell}</p></div><Copy text={command} /></div>
       <pre><code>{command}</code></pre>
     </section>)}
+    <section className="panel" aria-labelledby="common-commands-title">
+      <h2 id="common-commands-title">常用命令与基础用法</h2>
+      <p className="muted mt-2">以下命令适用于 macOS 和 Linux，探针安装示例面向 Ubuntu / Linux。查看或修改本机配置无需重新输入 Token。</p>
+      <dl className="mt-4 grid gap-3">
+        {commonCommands.map(([label, command]) => <div className="grid gap-1" key={command}>
+          <dt className="font-semibold">{label}</dt>
+          <dd><pre><code>{command}</code></pre></dd>
+        </div>)}
+      </dl>
+    </section>
   </div>
 }
 
-function App() {
+function Dashboard({ version }: { version?: string }) {
   const [viewer, setViewer] = useState<Member | null>()
   const [authError, setAuthError] = useState('')
   const [logoutError, setLogoutError] = useState('')
@@ -128,6 +148,7 @@ function App() {
     </div></header>
     <main className="workspace">
       <div className="page-heading"><h1>{page.label}</h1>
+        {page.href === '/admin' && version && <p className="muted">服务端版本 v{version}</p>}
         {(page.href === '/' || page.href === '/me') && <fieldset className="range"><legend className="sr-only">用量统计范围</legend>
           {ranges.map(({ value, label }) => <label key={value}><input type="radio" name="range" checked={range === value} onChange={() => setRange(value)} /><span>{label}</span></label>)}
         </fieldset>}
@@ -138,6 +159,25 @@ function App() {
       {page.href === '/install' && <Install expired={expired} />}
       {page.href === '/admin' && viewer.role === 'admin' && <Admin viewer={viewer} expired={expired} />}
     </main>
+  </>
+}
+
+function App() {
+  const [health, setHealth] = useState<Awaited<ReturnType<typeof api.health>>>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void api.health(controller.signal).then(setHealth).catch(() => {
+      // Build metadata is optional when the server is unreachable.
+    })
+    return () => controller.abort()
+  }, [])
+
+  return <>
+    <Dashboard version={health?.version} />
+    {health?.version && health.repository && <footer className="site-footer muted">
+      <span>v{health.version}</span>
+      <a href={health.repository} target="_blank" rel="noreferrer">GitHub 仓库</a>
+    </footer>}
   </>
 }
 

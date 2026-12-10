@@ -69,11 +69,19 @@ pub fn router_with_binaries_dir(db: Database, public_url: &str, binaries_dir: Pa
         )
         .layer(middleware::map_response(no_store));
     Router::new()
-        .route("/healthz", get(|| async { Json(json!({"status": "ok"})) }))
+        .route("/healthz", get(healthz))
         .nest("/api/v1", api)
         .merge(distribution::routes())
         .fallback(serve_web)
         .with_state(app)
+}
+
+async fn healthz() -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "repository": env!("CARGO_PKG_REPOSITORY"),
+    }))
 }
 
 #[derive(rust_embed::RustEmbed)]

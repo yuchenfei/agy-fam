@@ -3,7 +3,9 @@ resolver = "2"
 members = ["crates/protocol", "crates/server", "crates/agent"]
 
 [workspace.package]
+version = "0.1.2"
 edition = "2021"
+repository = "https://github.com/yuchenfei/agy-fam"
 
 [workspace.dependencies]
 protocol = { path = "crates/protocol" }

@@ -127,13 +127,18 @@ impl Reply {
 }
 
 #[tokio::test]
-async fn cookies_authenticate_members_and_logout_revokes_sessions() {
+async fn public_health_check_reports_build_metadata() {
     let server = TestServer::new();
     let health = server.request("GET", "/healthz", None, None).await;
-    assert_eq!(
-        health.ok_json::<Value>(StatusCode::OK),
-        json!({"status":"ok"})
-    );
+    let body = health.ok_json::<Value>(StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["repository"], env!("CARGO_PKG_REPOSITORY"));
+}
+
+#[tokio::test]
+async fn cookies_authenticate_members_and_logout_revokes_sessions() {
+    let server = TestServer::new();
     server
         .request("GET", "/", None, None)
         .await

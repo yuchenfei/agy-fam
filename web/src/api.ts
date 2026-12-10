@@ -71,7 +71,16 @@ async function request<T>(path: string, method = 'GET', body?: object, signal?: 
   return (response.status === 204 ? undefined : await response.json()) as T
 }
 
+type Health = { status: 'ok'; version: string; repository: string }
+
+async function health(signal: AbortSignal): Promise<Health> {
+  const response = await fetch('/healthz', { signal, cache: 'no-store', credentials: 'omit' })
+  if (!response.ok) throw new ApiError(response.status, `请求失败（${response.status}）`)
+  return response.json()
+}
+
 export const api = {
+  health,
   login: (token: string) => request<{ member: Member }>('/auth/login', 'POST', { token }),
   viewer: () => request<Member>('/auth/me'),
   logout: () => request<void>('/auth/logout', 'POST'),

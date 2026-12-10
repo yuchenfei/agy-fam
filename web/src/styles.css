@@ -40,6 +40,7 @@
   summary { cursor: pointer; color: var(--accent); font-weight: 650; }
 }
 
+#root { min-height: 100dvh; display: flex; flex-direction: column; }
 .topbar { background: var(--surface); border-bottom: 1px solid var(--line); }
 .topbar-inner { max-width: 76rem; min-height: 4.25rem; margin: 0 auto; padding: 0 clamp(1rem, 4vw, 2.5rem); display: flex; align-items: center; gap: clamp(1rem, 3vw, 2.4rem); }
 .brand { color: var(--accent); font-size: 1.55rem; letter-spacing: -.065em; font-weight: 800; white-space: nowrap; }
@@ -48,7 +49,10 @@
 .topbar nav a:hover, .topbar nav a[aria-current] { color: var(--accent); background: var(--accent-soft); }
 .account { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: .7rem; }
 .account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
-.workspace { max-width: 76rem; margin: 0 auto; padding: clamp(1.4rem, 4vw, 2.8rem) clamp(1rem, 4vw, 2.5rem) 4rem; }
+.workspace { width: 100%; max-width: 76rem; margin: 0 auto; padding: clamp(1.4rem, 4vw, 2.8rem) clamp(1rem, 4vw, 2.5rem) 2rem; }
+.site-footer { margin-top: auto; padding: .9rem 1rem; display: flex; justify-content: center; gap: .8rem; }
+.site-footer a { text-decoration: underline; text-underline-offset: .15em; }
+.site-footer a:hover { color: var(--accent); }
 .page-heading, .section-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem 1rem; flex-wrap: wrap; }
 .page-heading { margin-bottom: 1.5rem; }
 .section-heading { margin-bottom: .85rem; }
@@ -91,7 +95,7 @@ th, td { text-align: left; padding: .65rem .75rem; white-space: nowrap; }
 .chart-column { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; background: var(--subtle); border-radius: .25rem .25rem 0 0; }
 .chart-bar { min-height: 1px; background: var(--accent); border-radius: .25rem .25rem 0 0; }
 pre { padding: 1rem; border-radius: .6rem; background: var(--subtle); font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-.auth-shell { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
+.auth-shell { flex: 1; display: grid; place-items: center; padding: 1rem; }
 .auth-panel { width: min(100%, 28rem); padding: clamp(1.25rem, 6vw, 2.5rem); border-top: 4px solid var(--accent); }
 .auth-panel h1 { margin: 1rem 0 1.3rem; font-size: clamp(1.6rem, 6vw, 2rem); }
 .auth-panel form, .form-fields { display: grid; gap: .75rem; }

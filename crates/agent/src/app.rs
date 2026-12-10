@@ -10,7 +10,10 @@ use protocol::{
     DeviceMeta, ErrorResponse, IngestQuotaRequest, IngestQuotaResponse, IngestUsageRequest,
     IngestUsageResponse, OsKind, UsageBucketInput, PROTOCOL_VERSION,
 };
-use reqwest::{blocking::Client, Url};
+use reqwest::{
+    blocking::{Client, Response},
+    Url,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -25,6 +28,12 @@ const CONFIG: &str = "config.json";
 const STATE: &str = "state.json";
 const USAGE_ENDPOINT: &str = "api/v1/ingest/usage";
 const QUOTA_ENDPOINT: &str = "api/v1/ingest/quota";
+const DEFAULT_QUOTA_MAX_AGE: i64 = 1200;
+
+fn bucket_seconds_parser() -> impl TypedValueParser<Value = i64> {
+    clap::builder::PossibleValuesParser::new(["300", "900"])
+        .map(|width| width.parse::<i64>().expect("valid width"))
+}
 
 #[derive(Args)]
 pub struct Init {
@@ -39,7 +48,7 @@ pub struct Init {
     schedule: bool,
     #[arg(long)]
     device_name: Option<String>,
-    #[arg(long, default_value_t = 300, value_parser = clap::builder::PossibleValuesParser::new(["300", "900"]).map(|width| width.parse::<i64>().expect("valid width")))]
+    #[arg(long, default_value_t = 300, value_parser = bucket_seconds_parser())]
     bucket_seconds: i64,
     /// Collect independent Hermes OAuth pilot usage.
     #[arg(long)]
@@ -48,10 +57,37 @@ pub struct Init {
     hermes_provider: Vec<String>,
     #[arg(long, requires = "probe", conflicts_with = "agy_command")]
     external_quota: Option<PathBuf>,
-    #[arg(long, default_value_t = 1200, value_parser = clap::value_parser!(i64).range(1..))]
+    #[arg(long, default_value_t = DEFAULT_QUOTA_MAX_AGE, value_parser = clap::value_parser!(i64).range(1..))]
     quota_max_age: i64,
     #[arg(long, requires = "probe")]
     agy_command: Option<PathBuf>,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+pub struct SetConfig {
+    #[arg(long, action = clap::ArgAction::Set)]
+    probe: Option<bool>,
+    #[arg(long, conflicts_with = "external_quota")]
+    agy_command: Option<PathBuf>,
+    #[arg(long)]
+    external_quota: Option<PathBuf>,
+    #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+    quota_max_age: Option<i64>,
+    #[arg(long, action = clap::ArgAction::Set)]
+    hermes_pilot: Option<bool>,
+    #[arg(long, value_delimiter = ',')]
+    hermes_provider: Option<Vec<String>>,
+    #[arg(long)]
+    device_name: Option<String>,
+    #[arg(long)]
+    server: Option<String>,
+    #[arg(long)]
+    token: Option<String>,
+    #[arg(long, value_parser = bucket_seconds_parser())]
+    bucket_seconds: Option<i64>,
+    #[arg(long, action = clap::ArgAction::Set)]
+    schedule: Option<bool>,
 }
 
 use clap::builder::TypedValueParser;
@@ -67,6 +103,8 @@ struct Config {
     hermes_provider: Vec<String>,
     scheduled: bool,
     quota: Option<QuotaConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quota_max_age: Option<i64>,
     #[serde(default)]
     hermes_home: Option<PathBuf>,
     #[serde(default)]
@@ -141,15 +179,7 @@ impl App {
         let _lock = self.lock()?;
         let previous: Option<Config> = read_optional(&self.dir.join(CONFIG))?;
         let server = server_url(&options.server)?.to_string();
-        if options
-            .hermes_provider
-            .iter()
-            .any(|provider| provider.trim().is_empty())
-        {
-            return Err(Error::Invalid(
-                "Hermes provider allowlist contains a blank entry",
-            ));
-        }
+        validate_hermes_provider(&options.hermes_provider)?;
         if previous.as_ref().is_some_and(|old| {
             old.server != server
                 || old.token != token
@@ -180,10 +210,7 @@ impl App {
                 max_age: options.quota_max_age,
             })
         } else {
-            let command = options
-                .agy_command
-                .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "agy.exe" } else { "agy" }));
-            Some(QuotaConfig::Agy(resolve_command(command)?))
+            Some(QuotaConfig::Agy(agy_command(options.agy_command)?))
         };
         let config = Config {
             server,
@@ -210,6 +237,7 @@ impl App {
                 }),
             scheduled: options.schedule || previous.is_some_and(|old| old.scheduled),
             quota,
+            quota_max_age: None,
         };
         let http = Ingest::new(&config)?;
         http.usage(&config.device, Vec::new())?;
@@ -219,6 +247,61 @@ impl App {
         }
         println!("Registered device {}", config.device.device_id);
         Ok(())
+    }
+
+    pub fn config_show(&self) -> Result<()> {
+        let mut config = self.load_config()?;
+        config.token = "***".into();
+        println!("{}", serde_json::to_string_pretty(&config)?);
+        Ok(())
+    }
+
+    pub fn config_set(&self, options: SetConfig) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut config = self.load_config()?;
+        if let Some(url) = &options.server {
+            config.server = server_url(url)?.to_string();
+        }
+        if let Some(token) = &options.token {
+            let token = token.trim();
+            if token.is_empty() {
+                return Err(Error::Invalid("ingest token must not be empty"));
+            }
+            config.token = token.to_owned();
+        }
+        config.set_quota(&options)?;
+        if let Some(device_name) = options.device_name {
+            config.device.device_name = device_name;
+        }
+        if let Some(bucket_seconds) = options.bucket_seconds {
+            config.bucket_seconds = bucket_seconds;
+        }
+        if let Some(enabled) = options.hermes_pilot {
+            config.hermes_pilot = enabled;
+        }
+        if let Some(providers) = options.hermes_provider {
+            validate_hermes_provider(&providers)?;
+            config.hermes_provider = providers;
+        }
+        if let Some(scheduled) = options.schedule.filter(|value| *value != config.scheduled) {
+            if scheduled {
+                scheduler::install(self.os, &self.home, &env::current_exe()?, &self.dir)?;
+            } else {
+                scheduler::uninstall(self.os, &self.home)?;
+            }
+            config.scheduled = scheduled;
+        }
+        save(&self.dir.join(CONFIG), &config)?;
+        println!("Configuration updated");
+        Ok(())
+    }
+
+    pub fn configured_server(&self) -> Result<String> {
+        Ok(self.load_config()?.server)
+    }
+
+    fn load_config(&self) -> Result<Config> {
+        read_optional(&self.dir.join(CONFIG))?.ok_or(Error::Invalid("run agy-agent init first"))
     }
 
     pub fn sync(&self, dry_run: bool) -> Result<()> {
@@ -393,6 +476,58 @@ impl App {
     }
 }
 
+impl Config {
+    fn set_quota(&mut self, options: &SetConfig) -> Result<()> {
+        let changes_probe = options.probe.is_some()
+            || options.agy_command.is_some()
+            || options.external_quota.is_some();
+        if !changes_probe && options.quota_max_age.is_none() {
+            return Ok(());
+        }
+        if options.probe == Some(false)
+            && (options.agy_command.is_some() || options.external_quota.is_some())
+        {
+            return Err(Error::Invalid(
+                "--agy-command and --external-quota cannot be combined with --probe false",
+            ));
+        }
+        let current_max_age = match &self.quota {
+            Some(QuotaConfig::External { max_age, .. }) => Some(*max_age),
+            _ => self.quota_max_age,
+        };
+        let max_age = options.quota_max_age.or(current_max_age);
+        if let Some(path) = &options.external_quota {
+            self.quota = Some(QuotaConfig::External {
+                path: std::path::absolute(path)?,
+                max_age: max_age.unwrap_or(DEFAULT_QUOTA_MAX_AGE),
+            });
+        } else if let Some(command) = &options.agy_command {
+            self.quota = Some(QuotaConfig::Agy(agy_command(Some(command.clone()))?));
+        } else {
+            match options.probe {
+                Some(false) => self.quota = None,
+                Some(true) if !matches!(self.quota, Some(QuotaConfig::Agy(_))) => {
+                    self.quota = Some(QuotaConfig::Agy(agy_command(None)?));
+                }
+                _ => {}
+            }
+        }
+        if let Some(QuotaConfig::External {
+            max_age: current, ..
+        }) = &mut self.quota
+        {
+            *current = max_age.unwrap_or(DEFAULT_QUOTA_MAX_AGE);
+            self.quota_max_age = None;
+        } else {
+            self.quota_max_age = max_age;
+        }
+        if changes_probe {
+            self.device.is_quota_probe = self.quota.is_some();
+        }
+        Ok(())
+    }
+}
+
 impl State {
     fn queue(&mut self, current: Vec<UsageBucketInput>) {
         // Older collectors used `hermes` for OAuth usage. Drop queued writes with that label.
@@ -508,10 +643,7 @@ struct Ingest<'a> {
 impl<'a> Ingest<'a> {
     fn new(config: &'a Config) -> Result<Self> {
         Ok(Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            client: http_client()?,
             server: server_url(&config.server)?,
             token: &config.token,
         })
@@ -549,17 +681,28 @@ impl<'a> Ingest<'a> {
             .bearer_auth(self.token)
             .json(body)
             .send()?;
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response
-                .json::<ErrorResponse>()
-                .ok()
-                .filter(|body| !body.error.trim().is_empty())
-                .map_or_else(String::new, |body| format!(": {}", body.error));
-            return Err(Error::HttpStatus { status, detail });
-        }
-        Ok(response.json()?)
+        Ok(require_success(response)?.json()?)
     }
+}
+
+pub(crate) fn http_client() -> Result<Client> {
+    Ok(Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+pub(crate) fn require_success(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let detail = response
+        .json::<ErrorResponse>()
+        .ok()
+        .filter(|body| !body.error.trim().is_empty())
+        .map_or_else(String::new, |body| format!(": {}", body.error));
+    Err(Error::HttpStatus { status, detail })
 }
 
 fn usage_request(device: &DeviceMeta, buckets: Vec<UsageBucketInput>) -> IngestUsageRequest {
@@ -570,7 +713,7 @@ fn usage_request(device: &DeviceMeta, buckets: Vec<UsageBucketInput>) -> IngestU
     }
 }
 
-fn server_url(url: &str) -> Result<Url> {
+pub(crate) fn server_url(url: &str) -> Result<Url> {
     let mut url =
         Url::parse(url).map_err(|_| Error::Invalid("server must be a valid HTTP(S) URL"))?;
     if !matches!(url.scheme(), "http" | "https")
@@ -602,6 +745,21 @@ fn env_path(key: &str) -> Option<PathBuf> {
     env::var_os(key)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+fn validate_hermes_provider(providers: &[String]) -> Result<()> {
+    if providers.iter().any(|provider| provider.trim().is_empty()) {
+        return Err(Error::Invalid(
+            "Hermes provider allowlist contains a blank entry",
+        ));
+    }
+    Ok(())
+}
+
+fn agy_command(command: Option<PathBuf>) -> Result<PathBuf> {
+    resolve_command(
+        command.unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "agy.exe" } else { "agy" })),
+    )
 }
 
 fn resolve_command(command: PathBuf) -> Result<PathBuf> {
