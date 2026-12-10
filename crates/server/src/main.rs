@@ -46,7 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("Listening on {}", listener.local_addr()?);
     axum::serve(
         listener,
-        router_with_binaries_dir(db, &public_url, binaries_dir),
+        router_with_binaries_dir(db, &public_url, binaries_dir)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await?;
     Ok(())

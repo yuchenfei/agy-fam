@@ -11,6 +11,383 @@ use tower::ServiceExt;
 
 const WEB: &str = "synthetic-admin-web";
 const INGEST: &str = "synthetic-admin-ingest";
+const PASSWORD: &str = "synthetic-password";
+
+#[tokio::test]
+async fn activation_transitions_to_normalized_username_and_password_login() {
+    let server = TestServer::new();
+    let activation = server.login(WEB).await;
+    let earlier_activation = server.login(WEB).await;
+    let active = activation.ok_json::<Value>(StatusCode::OK);
+    assert_eq!(active["member"]["needs_credential_setup"], true);
+    assert_eq!(active["member"]["username"], Value::Null);
+    let setup = |username, password| {
+        server.request(
+            "POST",
+            "/api/v1/account/setup",
+            Some((header::COOKIE, activation.cookie())),
+            Some(json!({"username":username,"password":password,"name":" Renamed "})),
+        )
+    };
+    setup("a!", PASSWORD)
+        .await
+        .expect_status(StatusCode::BAD_REQUEST);
+    setup("admin.user", "short")
+        .await
+        .expect_status(StatusCode::BAD_REQUEST);
+    let configured: Value = setup("  Admin.User  ", PASSWORD)
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(configured["username"], "admin.user");
+    assert_eq!(configured["name"], "Renamed");
+    assert_eq!(configured["needs_credential_setup"], false);
+    server
+        .me(earlier_activation.cookie())
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .me(activation.cookie())
+        .await
+        .expect_status(StatusCode::OK);
+    setup("other", PASSWORD)
+        .await
+        .expect_status(StatusCode::CONFLICT);
+    server
+        .login(WEB)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .password_login(" ADMIN.User ", "bad-password")
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let login = server.password_login(" ADMIN.User ", PASSWORD).await;
+    assert_eq!(login.ok_json::<Value>(StatusCode::OK)["member"], configured);
+    assert_ne!(login.cookie(), activation.cookie());
+    let conn = rusqlite::Connection::open(&server.path).unwrap();
+    let (password_hash, web_hash): (String, String) = conn
+        .query_row(
+            "SELECT password_hash, web_token_hash FROM members WHERE username = 'admin.user'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(password_hash.starts_with("$argon2id$v=19$"));
+    use sha2::{Digest, Sha256};
+    assert_ne!(web_hash, hex::encode(Sha256::digest(WEB.as_bytes())));
+    conn.execute(
+        "UPDATE members SET web_token_hash = ?1 WHERE username = 'admin.user'",
+        [hex::encode(Sha256::digest(WEB.as_bytes()))],
+    )
+    .unwrap();
+    assert_eq!(
+        server
+            .login(WEB)
+            .await
+            .ok_json::<Value>(StatusCode::UNAUTHORIZED)["error"],
+        "account already configured; sign in with username and password"
+    );
+}
+
+#[tokio::test]
+async fn login_rate_limits_after_ten_failures() {
+    let server = TestServer::new();
+    for index in 0..10 {
+        let reply = server.password_login("unknown-user", PASSWORD).await;
+        assert_eq!(
+            reply.ok_json::<Value>(StatusCode::UNAUTHORIZED)["error"],
+            "invalid username or password"
+        );
+        if index == 4 {
+            server.login(WEB).await.expect_status(StatusCode::OK);
+        }
+    }
+    let reply = server.password_login("unknown-user", PASSWORD).await;
+    assert_eq!(
+        reply.ok_json::<Value>(StatusCode::TOO_MANY_REQUESTS)["error"],
+        "too many failed login attempts"
+    );
+    assert_eq!(reply.headers[header::RETRY_AFTER], "60");
+}
+
+#[tokio::test]
+async fn profile_updates_own_identity_and_rejects_normalized_duplicate_usernames() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    server
+        .setup(admin.cookie(), "admin-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let member = server.create_member(admin.cookie(), "Member").await;
+    let login = server.login(&member.web_token).await;
+    server
+        .setup(login.cookie(), "member-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let profile = |body| {
+        server.web(
+            "PATCH",
+            "/api/v1/account/profile",
+            login.cookie(),
+            Some(body),
+        )
+    };
+    profile(json!({"username":" ADMIN-USER ", "name":"Unchanged"}))
+        .await
+        .expect_status(StatusCode::CONFLICT);
+    let me: MemberIdentity = server.me(login.cookie()).await.ok_json(StatusCode::OK);
+    assert_eq!(me.name, "Member");
+    let updated: MemberIdentity = profile(json!({"username":" New.User "}))
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(updated.username.as_deref(), Some("new.user"));
+    let updated: MemberIdentity = profile(json!({"name":" New Name "}))
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(updated.name, "New Name");
+    assert_eq!(updated.username.as_deref(), Some("new.user"));
+    assert_eq!(updated.id, member.member.id);
+    server
+        .password_login("member-user", PASSWORD)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .password_login("new.user", PASSWORD)
+        .await
+        .expect_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_change_verifies_current_password_and_revokes_other_sessions() {
+    let server = TestServer::new();
+    let activation = server.login(WEB).await;
+    server
+        .setup(activation.cookie(), "admin-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let other = server.password_login("admin-user", PASSWORD).await;
+    let current = server.password_login("admin-user", PASSWORD).await;
+    let change = |password, new_password| {
+        server.web(
+            "POST",
+            "/api/v1/account/password",
+            current.cookie(),
+            Some(json!({"current_password":password,"new_password":new_password})),
+        )
+    };
+    let new_password = "another-password";
+    change("wrong-password", new_password)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    change(PASSWORD, "short")
+        .await
+        .expect_status(StatusCode::BAD_REQUEST);
+    server
+        .me(other.cookie())
+        .await
+        .expect_status(StatusCode::OK);
+    change(PASSWORD, new_password)
+        .await
+        .expect_status(StatusCode::NO_CONTENT);
+    server
+        .me(current.cookie())
+        .await
+        .expect_status(StatusCode::OK);
+    for cookie in [activation.cookie(), other.cookie()] {
+        server
+            .me(cookie)
+            .await
+            .expect_status(StatusCode::UNAUTHORIZED);
+    }
+    server
+        .password_login("admin-user", PASSWORD)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .password_login("admin-user", new_password)
+        .await
+        .expect_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn account_devices_only_returns_the_signed_in_members_heartbeats() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Member").await;
+    let login = server.login(&member.web_token).await;
+    for (token, id) in [
+        (INGEST, "admin-device"),
+        (&member.ingest_token, "member-device"),
+    ] {
+        ingest(&server, "usage", token, usage(id, 5))
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    let path = "/api/v1/account/devices";
+    server
+        .request("GET", path, None, None)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let devices: Vec<AdminDeviceView> = server
+        .web("GET", path, login.cookie(), None)
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id, "member-device");
+    assert_eq!(devices[0].member_id, member.member.id);
+    assert!(devices[0].last_seen_at > 0);
+    let admin_devices: Vec<AdminDeviceView> = server
+        .web("GET", path, admin.cookie(), None)
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(admin_devices.len(), 1);
+    assert_eq!(admin_devices[0].id, "admin-device");
+}
+
+#[tokio::test]
+async fn self_service_ingest_rotation_only_replaces_the_members_ingest_token() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Member").await;
+    let login = server.login(&member.web_token).await;
+    let path = "/api/v1/account/rotate-ingest-token";
+    let reply: Value = server
+        .web("POST", path, login.cookie(), None)
+        .await
+        .ok_json(StatusCode::OK);
+    let rotated = reply["ingest_token"].as_str().unwrap();
+    assert_ne!(rotated, member.ingest_token);
+    ingest(
+        &server,
+        "usage",
+        &member.ingest_token,
+        usage("member-device", 1),
+    )
+    .await
+    .expect_status(StatusCode::UNAUTHORIZED);
+    ingest(&server, "usage", rotated, usage("member-device", 1))
+        .await
+        .expect_status(StatusCode::OK);
+    ingest(&server, "usage", INGEST, usage("admin-device", 1))
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .me(login.cookie())
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .login(&member.web_token)
+        .await
+        .expect_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_ingest_rotation_requires_admin_and_preserves_web_credentials() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Member").await;
+    let activation = server.login(&member.web_token).await;
+    server
+        .setup(activation.cookie(), "member-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let path = format!(
+        "/api/v1/admin/members/{}/rotate-ingest-token",
+        member.member.id
+    );
+    server
+        .web("POST", &path, activation.cookie(), None)
+        .await
+        .expect_status(StatusCode::FORBIDDEN);
+    let reply: Value = server
+        .web("POST", &path, admin.cookie(), None)
+        .await
+        .ok_json(StatusCode::OK);
+    let rotated = reply["ingest_token"].as_str().unwrap();
+    ingest(
+        &server,
+        "usage",
+        &member.ingest_token,
+        usage("member-device", 1),
+    )
+    .await
+    .expect_status(StatusCode::UNAUTHORIZED);
+    ingest(&server, "usage", rotated, usage("member-device", 1))
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .me(activation.cookie())
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .password_login("member-user", PASSWORD)
+        .await
+        .expect_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_reset_login_revokes_web_sessions_and_preserves_ingest_credentials() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Member").await;
+    let activation = server.login(&member.web_token).await;
+    server
+        .setup(activation.cookie(), "member-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let login = server.password_login("member-user", PASSWORD).await;
+    let path = format!("/api/v1/admin/members/{}/reset-login", member.member.id);
+    server
+        .web("POST", &path, login.cookie(), None)
+        .await
+        .expect_status(StatusCode::FORBIDDEN);
+    let reset: Value = server
+        .web("POST", &path, admin.cookie(), None)
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(reset["member"]["id"], member.member.id);
+    assert_eq!(reset["member"]["username"], "member-user");
+    assert_eq!(reset["member"]["has_password"], false);
+    assert!(reset.get("ingest_token").is_none());
+    for cookie in [activation.cookie(), login.cookie()] {
+        server
+            .me(cookie)
+            .await
+            .expect_status(StatusCode::UNAUTHORIZED);
+    }
+    server
+        .me(admin.cookie())
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .password_login("member-user", PASSWORD)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .login(&member.web_token)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let new_token = reset["web_token"].as_str().unwrap();
+    let new_activation = server.login(new_token).await;
+    let response: LoginResponse = new_activation.ok_json(StatusCode::OK);
+    assert!(response.member.needs_credential_setup);
+    assert_eq!(response.member.id, member.member.id);
+    server
+        .setup(new_activation.cookie(), "member-user")
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .login(new_token)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    ingest(
+        &server,
+        "usage",
+        &member.ingest_token,
+        usage("member-device", 1),
+    )
+    .await
+    .expect_status(StatusCode::OK);
+}
 
 struct TestServer {
     _dir: tempfile::TempDir,
@@ -79,6 +456,35 @@ impl TestServer {
             "/api/v1/auth/login",
             None,
             Some(json!({"token": token})),
+        )
+        .await
+    }
+
+    async fn web(&self, method: &str, path: &str, cookie: &str, body: Option<Value>) -> Reply {
+        self.request(method, path, Some((header::COOKIE, cookie)), body)
+            .await
+    }
+
+    async fn setup(&self, cookie: &str, username: &str) -> Reply {
+        self.web(
+            "POST",
+            "/api/v1/account/setup",
+            cookie,
+            Some(json!({"username":username, "password":PASSWORD})),
+        )
+        .await
+    }
+
+    async fn me(&self, cookie: &str) -> Reply {
+        self.web("GET", "/api/v1/auth/me", cookie, None).await
+    }
+
+    async fn password_login(&self, username: &str, password: &str) -> Reply {
+        self.request(
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({"username":username, "password":password})),
         )
         .await
     }

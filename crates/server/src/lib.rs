@@ -1,4 +1,6 @@
+mod account;
 mod admin;
+mod auth;
 mod dashboard;
 mod db;
 mod distribution;
@@ -18,13 +20,14 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use protocol::{LoginRequest, LoginResponse, MemberIdentity, Role};
+use protocol::{MemberIdentity, Role};
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 pub use db::{BootstrapAdmin, Database, GeneratedAdminTokens};
 pub use error::Error;
 
-use db::{now, random_token, token_hash, Session};
+use db::token_hash;
 
 const COOKIE_NAME: &str = "agy_session";
 const SESSION_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -36,6 +39,8 @@ struct App {
     db: Arc<Mutex<Database>>,
     public_url: Arc<str>,
     binaries_dir: Arc<Path>,
+    login_limits: Arc<Mutex<auth::LoginLimits>>,
+    password_workers: Arc<Semaphore>,
 }
 
 pub fn router(db: Database, public_url: &str) -> Router {
@@ -47,9 +52,19 @@ pub fn router_with_binaries_dir(db: Database, public_url: &str, binaries_dir: Pa
         db: Arc::new(Mutex::new(db)),
         public_url: public_url.trim_end_matches('/').into(),
         binaries_dir: binaries_dir.into(),
+        login_limits: Arc::default(),
+        password_workers: Arc::new(Semaphore::new(2)),
     };
     let api = Router::new()
-        .route("/auth/login", post(login))
+        .route("/auth/login", post(auth::login))
+        .route("/account/setup", post(auth::setup))
+        .route("/account/profile", patch(account::profile))
+        .route("/account/password", post(account::change_password))
+        .route("/account/devices", get(account::devices))
+        .route(
+            "/account/rotate-ingest-token",
+            post(account::rotate_ingest_token),
+        )
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(auth_me))
         .route("/ingest/usage", post(ingest::usage))
@@ -62,6 +77,11 @@ pub fn router_with_binaries_dir(db: Database, public_url: &str, binaries_dir: Pa
             get(admin::members).post(admin::create_member),
         )
         .route("/admin/members/{id}", patch(admin::update_member))
+        .route("/admin/members/{id}/reset-login", post(admin::reset_login))
+        .route(
+            "/admin/members/{id}/rotate-ingest-token",
+            post(admin::rotate_ingest_token),
+        )
         .route("/admin/devices", get(admin::devices))
         .route(
             "/admin/settings",
@@ -181,36 +201,6 @@ fn session_cookie(headers: &HeaderMap) -> Option<&str> {
 fn body<T>(json: Body<T>) -> Result<T, Error> {
     json.map(|Json(value)| value)
         .map_err(|err| Error::BadRequest(err.body_text()))
-}
-
-async fn login(
-    State(app): State<App>,
-    Json(request): Json<LoginRequest>,
-) -> Result<Response, Error> {
-    let (member, token) = app
-        .run(move |db| {
-            let member = db.verify_web_token(&request.token)?;
-            let token = random_token();
-            let now = now();
-            db.sessions.retain(|_, session| session.expires_at > now);
-            db.sessions.insert(
-                token_hash(&token),
-                Session {
-                    member_id: member.id,
-                    expires_at: now + SESSION_SECONDS,
-                },
-            );
-            Ok((member, token))
-        })
-        .await?;
-    Ok((
-        [(
-            header::SET_COOKIE,
-            app.cookie_header(&token, SESSION_SECONDS),
-        )],
-        Json(LoginResponse { member }),
-    )
-        .into_response())
 }
 
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, Error> {

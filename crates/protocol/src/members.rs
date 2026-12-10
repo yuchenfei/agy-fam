@@ -17,7 +17,12 @@ pub enum VisibilityMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoginRequest {
-    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +30,32 @@ pub struct MemberIdentity {
     pub id: i64,
     pub name: String,
     pub role: Role,
+    pub username: Option<String>,
+    pub needs_credential_setup: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupCredentialsRequest {
+    pub username: String,
+    pub password: String,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub username: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RotateIngestTokenResponse {
+    pub ingest_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +70,14 @@ pub struct AdminMemberView {
     pub role: Role,
     pub enabled: bool,
     pub created_at: i64,
+    pub username: Option<String>,
+    pub has_password: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResetLoginResponse {
+    pub member: AdminMemberView,
+    pub web_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

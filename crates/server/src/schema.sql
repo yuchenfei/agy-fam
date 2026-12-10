@@ -5,7 +5,9 @@ CREATE TABLE members (
     web_token_hash TEXT NOT NULL UNIQUE,
     ingest_token_hash TEXT NOT NULL UNIQUE,
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    username TEXT,
+    password_hash TEXT
 );
 
 CREATE TABLE devices (

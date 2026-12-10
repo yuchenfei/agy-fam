@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::Path, time::Duration};
 
 use chrono::Utc;
-use protocol::{AdminMemberView, MemberIdentity, Role};
+use protocol::{AdminDeviceView, AdminMemberView, MemberIdentity, Role};
 use rand::Rng;
 use rusqlite::{params, types::Type, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
@@ -72,14 +72,18 @@ pub(crate) fn member_view(row: &Row<'_>) -> rusqlite::Result<AdminMemberView> {
         role: parse_enum(row, 2)?,
         enabled: row.get(3)?,
         created_at: row.get(4)?,
+        username: row.get(5)?,
+        has_password: row.get(6)?,
     })
 }
 
-fn identity(row: &Row<'_>) -> rusqlite::Result<MemberIdentity> {
+pub(crate) fn identity(row: &Row<'_>) -> rusqlite::Result<MemberIdentity> {
     Ok(MemberIdentity {
         id: row.get(0)?,
         name: row.get(1)?,
         role: parse_enum(row, 2)?,
+        username: row.get(3)?,
+        needs_credential_setup: row.get(4)?,
     })
 }
 
@@ -92,7 +96,7 @@ pub(crate) fn insert_member(
 ) -> Result<AdminMemberView, Error> {
     Ok(conn.query_row(
         "INSERT INTO members (name, role, web_token_hash, ingest_token_hash, enabled, created_at)
-         VALUES (?1, ?2, ?3, ?4, 1, ?5) RETURNING id, name, role, enabled, created_at",
+         VALUES (?1, ?2, ?3, ?4, 1, ?5) RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL",
         params![
             member_name(name)?,
             enum_name(role),
@@ -124,6 +128,22 @@ impl Database {
             1 => {}
             _ => return Err(Error::SchemaVersion(version)),
         }
+
+        let columns = {
+            let mut statement = tx.prepare("PRAGMA table_info(members)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !columns.iter().any(|column| column == "username") {
+            tx.execute("ALTER TABLE members ADD COLUMN username TEXT", [])?;
+        }
+        if !columns.iter().any(|column| column == "password_hash") {
+            tx.execute("ALTER TABLE members ADD COLUMN password_hash TEXT", [])?;
+        }
+        tx.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_members_username ON members(username) WHERE username IS NOT NULL",
+            [],
+        )?;
 
         let mut generated = GeneratedAdminTokens {
             web_token: None,
@@ -159,14 +179,57 @@ impl Database {
     }
 
     pub(crate) fn verify_web_token(&self, token: &str) -> Result<MemberIdentity, Error> {
-        self.conn
+        let member = self
+            .conn
             .query_row(
-                "SELECT id, name, role FROM members WHERE enabled = 1 AND web_token_hash = ?1",
+                "SELECT id, name, role, username, password_hash IS NULL
+             FROM members WHERE enabled = 1 AND web_token_hash = ?1",
                 [token_hash(token)],
                 identity,
             )
             .optional()?
-            .ok_or(Error::Unauthorized)
+            .ok_or(Error::Unauthorized)?;
+        if !member.needs_credential_setup {
+            return Err(Error::AccountConfigured);
+        }
+        Ok(member)
+    }
+
+    pub(crate) fn rotate_ingest_token(&self, id: i64) -> Result<String, Error> {
+        let token = random_token();
+        let changed = self.conn.execute(
+            "UPDATE members SET ingest_token_hash = ?2 WHERE id = ?1",
+            params![id, token_hash(&token)],
+        )?;
+        if changed == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(token)
+    }
+
+    pub(crate) fn devices(&self, member_id: Option<i64>) -> rusqlite::Result<Vec<AdminDeviceView>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, member_id, device_name, os, agent_version, is_quota_probe, last_seen_at
+             FROM devices WHERE ?1 IS NULL OR member_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map([member_id], |row| {
+            Ok(AdminDeviceView {
+                id: row.get(0)?,
+                member_id: row.get(1)?,
+                device_name: row.get(2)?,
+                os: parse_enum(row, 3)?,
+                agent_version: row.get(4)?,
+                is_quota_probe: row.get(5)?,
+                last_seen_at: row.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub(crate) fn revoke_sessions(&mut self, member_id: i64, keep_hash: Option<&str>) {
+        self.sessions.retain(|hash, session| {
+            session.member_id != member_id || keep_hash == Some(hash.as_str())
+        });
     }
 
     pub(crate) fn verify_session(&self, token: &str) -> Result<MemberIdentity, Error> {
@@ -177,7 +240,8 @@ impl Database {
             .ok_or(Error::Unauthorized)?;
         self.conn
             .query_row(
-                "SELECT id, name, role FROM members WHERE enabled = 1 AND id = ?1",
+                "SELECT id, name, role, username, password_hash IS NULL
+                 FROM members WHERE enabled = 1 AND id = ?1",
                 [session.member_id],
                 identity,
             )

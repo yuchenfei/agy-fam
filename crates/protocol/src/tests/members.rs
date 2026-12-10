@@ -3,15 +3,20 @@ use super::*;
 #[test]
 fn login_payloads_preserve_identity_and_role_names() {
     round_trip::<LoginRequest>(json!({"token": "synthetic-web-placeholder"}));
-    round_trip::<LoginResponse>(json!({"member": {"id": 7, "name": "Alex", "role": "member"}}));
+    round_trip::<LoginRequest>(json!({"username": "alex", "password": "synthetic-password"}));
+    round_trip::<LoginResponse>(json!({"member": {
+        "id": 7, "name": "Alex", "role": "member", "username": null, "needs_credential_setup": true
+    }}));
     assert_eq!(round_trip::<Role>(json!("admin")), Role::Admin);
     assert_eq!(round_trip::<Role>(json!("member")), Role::Member);
 }
 
 #[test]
 fn admin_member_payloads_expose_tokens_only_at_creation() {
-    let member =
-        json!({"id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120});
+    let member = json!({
+        "id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120,
+        "username": null, "has_password": false
+    });
     round_trip::<CreateMemberRequest>(json!({"name": "Alex", "role": "member"}));
     round_trip::<CreateMemberResponse>(json!({
         "member": member,
@@ -24,6 +29,29 @@ fn admin_member_payloads_expose_tokens_only_at_creation() {
     assert_eq!(partial.name, None);
     assert_eq!(partial.role, None);
     assert_eq!(partial.enabled, Some(false));
+}
+
+#[test]
+fn account_payloads_round_trip_and_allow_partial_updates() {
+    round_trip::<SetupCredentialsRequest>(json!({
+        "username": "alex", "password": "synthetic-password", "name": null
+    }));
+    round_trip::<UpdateProfileRequest>(json!({"username": "alex", "name": null}));
+    let partial: UpdateProfileRequest = serde_json::from_value(json!({"name": "Alex"})).unwrap();
+    assert_eq!(partial.username, None);
+    round_trip::<ChangePasswordRequest>(json!({
+        "current_password": "synthetic-password", "new_password": "another-password"
+    }));
+    round_trip::<RotateIngestTokenResponse>(
+        json!({"ingest_token": "synthetic-ingest-placeholder"}),
+    );
+    round_trip::<ResetLoginResponse>(json!({
+        "member": {
+            "id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120,
+            "username": "alex", "has_password": false
+        },
+        "web_token": "synthetic-web-placeholder"
+    }));
 }
 
 #[test]

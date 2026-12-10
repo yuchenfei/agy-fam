@@ -5,8 +5,9 @@ use axum::{
     Json,
 };
 use protocol::{
-    AdminDeviceView, AdminMemberView, CreateMemberRequest, CreateMemberResponse, SettingsView,
-    UpdateMemberRequest, UpdateMemberResponse, UpdateSettingsRequest,
+    AdminDeviceView, AdminMemberView, CreateMemberRequest, CreateMemberResponse,
+    ResetLoginResponse, RotateIngestTokenResponse, SettingsView, UpdateMemberRequest,
+    UpdateMemberResponse, UpdateSettingsRequest,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -26,7 +27,7 @@ pub(crate) async fn members(
     app.web(&headers, true, |db, _| {
         let mut statement = db
             .conn
-            .prepare("SELECT id, name, role, enabled, created_at FROM members ORDER BY id")?;
+            .prepare("SELECT id, name, role, enabled, created_at, username, password_hash IS NOT NULL FROM members ORDER BY id")?;
         let rows = statement
             .query_map([], member_view)?
             .collect::<rusqlite::Result<_>>()?;
@@ -86,7 +87,7 @@ pub(crate) async fn update_member(
         let member = db.conn.query_row(
             "UPDATE members SET name = COALESCE(?2, name), role = COALESCE(?3, role), enabled = COALESCE(?4, enabled),
                 web_token_hash = COALESCE(?5, web_token_hash), ingest_token_hash = COALESCE(?6, ingest_token_hash)
-             WHERE id = ?1 RETURNING id, name, role, enabled, created_at",
+             WHERE id = ?1 RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL",
             params![id, name, request.role.map(enum_name), request.enabled, web_hash, ingest_hash],
             member_view,
         ).optional()?.ok_or(Error::NotFound)?;
@@ -100,20 +101,48 @@ pub(crate) async fn update_member(
     }).await
 }
 
+pub(crate) async fn reset_login(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<ResetLoginResponse>, Error> {
+    app.web(&headers, true, move |db, _| {
+        let web_token = random_token();
+        let member = db
+            .conn
+            .query_row(
+                "UPDATE members SET password_hash = NULL, web_token_hash = ?2 WHERE id = ?1
+             RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL",
+                params![id, token_hash(&web_token)],
+                member_view,
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        db.revoke_sessions(id, None);
+        Ok(Json(ResetLoginResponse { member, web_token }))
+    })
+    .await
+}
+
+pub(crate) async fn rotate_ingest_token(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<RotateIngestTokenResponse>, Error> {
+    app.web(&headers, true, move |db, _| {
+        Ok(Json(RotateIngestTokenResponse {
+            ingest_token: db.rotate_ingest_token(id)?,
+        }))
+    })
+    .await
+}
+
 pub(crate) async fn devices(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AdminDeviceView>>, Error> {
-    app.web(&headers, true, |db, _| {
-        let mut statement = db.conn.prepare(
-            "SELECT id, member_id, device_name, os, agent_version, is_quota_probe, last_seen_at FROM devices ORDER BY id",
-        )?;
-        let rows = statement.query_map([], |row| Ok(AdminDeviceView {
-            id: row.get(0)?, member_id: row.get(1)?, device_name: row.get(2)?, os: parse_enum(row, 3)?,
-            agent_version: row.get(4)?, is_quota_probe: row.get(5)?, last_seen_at: row.get(6)?,
-        }))?.collect::<rusqlite::Result<_>>()?;
-        Ok(Json(rows))
-    }).await
+    app.web(&headers, true, |db, _| Ok(Json(db.devices(None)?)))
+        .await
 }
 
 pub(crate) fn settings(conn: &Connection) -> rusqlite::Result<SettingsView> {

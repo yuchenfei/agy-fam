@@ -2,6 +2,75 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 #[test]
+fn startup_migrates_version_one_without_overwriting_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version = 1;
+         CREATE TABLE members (
+             id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
+             web_token_hash TEXT NOT NULL UNIQUE, ingest_token_hash TEXT NOT NULL UNIQUE,
+             enabled INTEGER NOT NULL, created_at INTEGER NOT NULL
+         );
+         CREATE TABLE devices (id TEXT PRIMARY KEY, member_id INTEGER REFERENCES members(id));
+         INSERT INTO members VALUES (42, 'Legacy', 'admin', 'legacy-web', 'legacy-ingest', 1, 123);
+         INSERT INTO devices VALUES ('legacy-device', 42);",
+    )
+    .unwrap();
+    drop(conn);
+
+    for _ in 0..2 {
+        let (db, generated) = server::Database::open(
+            &path,
+            server::BootstrapAdmin {
+                name: "Replacement".into(),
+                web_token: None,
+                ingest_token: None,
+            },
+        )
+        .unwrap();
+        assert!(generated.web_token.is_none() && generated.ingest_token.is_none());
+        drop(db);
+        let conn = Connection::open(&path).unwrap();
+        let row = conn
+            .query_row(
+                "SELECT m.name, m.web_token_hash, m.ingest_token_hash, m.username, m.password_hash
+             FROM members m JOIN devices d ON m.id = d.member_id WHERE d.id = 'legacy-device'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                "Legacy".into(),
+                "legacy-web".into(),
+                "legacy-ingest".into(),
+                None,
+                None
+            )
+        );
+        assert!(conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_index_list('members')
+                           WHERE name = 'idx_members_username' AND [unique] = 1 AND partial = 1)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap());
+    }
+}
+
+#[test]
 fn startup_initializes_wal_and_logs_generated_credentials_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");
