@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::{
     extract::{rejection::JsonRejection, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -59,10 +59,44 @@ pub fn router(db: Database, public_url: &str) -> Router {
         )
         .layer(middleware::map_response(no_store));
     Router::new()
-        .route("/", get(|| async { "agy-fam" }))
         .route("/healthz", get(|| async { Json(json!({"status": "ok"})) }))
         .nest("/api/v1", api)
+        .fallback(serve_web)
         .with_state(app)
+}
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../web/dist/"]
+struct WebAssets;
+
+async fn serve_web(method: Method, uri: Uri) -> Response {
+    let path = uri.path();
+    if path == "/api" || path.starts_with("/api/") {
+        return no_store(
+            (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
+        )
+        .await;
+    }
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let path = path.trim_start_matches('/');
+    let (path, asset) = match WebAssets::get(path) {
+        Some(asset) => (path, asset),
+        None => match WebAssets::get("index.html") {
+            Some(asset) => ("index.html", asset),
+            None => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let mut response = ([(header::CONTENT_TYPE, mime.as_ref())], asset.data).into_response();
+    if path == "index.html" {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    response
 }
 
 async fn no_store(mut response: Response) -> Response {
@@ -181,4 +215,69 @@ async fn auth_me(
     headers: HeaderMap,
 ) -> Result<Json<MemberIdentity>, Error> {
     app.web(&headers, false, |_, member| Ok(Json(member))).await
+}
+
+#[cfg(test)]
+mod static_tests {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    async fn get_path(path: &str) -> (StatusCode, String, String) {
+        let directory = tempfile::tempdir().unwrap();
+        let (db, _) = Database::open(
+            directory.path().join("test.db"),
+            BootstrapAdmin {
+                name: "Test admin".into(),
+                web_token: None,
+                ingest_token: None,
+            },
+        )
+        .unwrap();
+        let response = router(db, "http://localhost")
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .map(|header| header.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (
+            status,
+            content_type,
+            String::from_utf8(bytes.to_vec()).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn serves_the_application_shell_for_root_and_spa_paths() {
+        for path in ["/", "/me"] {
+            let (status, content_type, body) = get_path(path).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(body.contains("id=\"root\""), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_api_paths_return_json_404() {
+        for path in ["/api/v1/nonexistent", "/api/v2/nonexistent"] {
+            let (status, content_type, body) = get_path(path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(content_type, "application/json", "{path}");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+                json!({"error": "not found"})
+            );
+        }
+    }
 }

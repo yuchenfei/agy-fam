@@ -1,0 +1,16 @@
+services:
+  agy-fam:
+    build: .
+    image: agy-fam:local
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - "${AGY_FAM_DATA_DIR:-/mnt/user/appdata/agy-fam}:/data"
+    environment:
+      # 设置为浏览器和设备实际访问的地址。HTTPS 地址启用 Secure 会话 Cookie。
+      PUBLIC_URL: "${PUBLIC_URL:-http://localhost:8080}"
+      ADMIN_NAME: "${ADMIN_NAME:-Admin}"
+      # 仅首次建库使用。变量未设定时，服务端生成凭证并写入启动日志。
+      ADMIN_WEB_TOKEN:
+      ADMIN_INGEST_TOKEN:
