@@ -26,6 +26,8 @@ struct Route {
 }
 
 impl HermesParser {
+    pub const SOURCE: &str = "hermes-pilot";
+
     pub fn new(databases: Vec<PathBuf>, providers: Vec<String>) -> Self {
         Self {
             databases,
@@ -117,7 +119,7 @@ impl HermesParser {
 
 impl SourceParser for HermesParser {
     fn name(&self) -> &'static str {
-        "hermes"
+        Self::SOURCE
     }
 
     fn paths(&self) -> Vec<PathBuf> {

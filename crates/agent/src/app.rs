@@ -41,6 +41,9 @@ pub struct Init {
     device_name: Option<String>,
     #[arg(long, default_value_t = 300, value_parser = clap::builder::PossibleValuesParser::new(["300", "900"]).map(|width| width.parse::<i64>().expect("valid width")))]
     bucket_seconds: i64,
+    /// Collect independent Hermes OAuth pilot usage.
+    #[arg(long)]
+    hermes_pilot: bool,
     #[arg(long, value_delimiter = ',', default_value = "google-ai-ultra")]
     hermes_provider: Vec<String>,
     #[arg(long, requires = "probe", conflicts_with = "agy_command")]
@@ -59,6 +62,8 @@ struct Config {
     token: String,
     device: DeviceMeta,
     bucket_seconds: i64,
+    #[serde(default)]
+    hermes_pilot: bool,
     hermes_provider: Vec<String>,
     scheduled: bool,
     quota: Option<QuotaConfig>,
@@ -185,6 +190,7 @@ impl App {
             token: token.to_owned(),
             device,
             bucket_seconds: options.bucket_seconds,
+            hermes_pilot: options.hermes_pilot,
             hermes_provider: options.hermes_provider,
             hermes_home: env_path("HERMES_HOME")
                 .map(std::path::absolute)
@@ -225,8 +231,25 @@ impl App {
         for source in self.sources(Some(&config))? {
             buckets.extend(source.scan(&mut state.sources, config.bucket_seconds)?);
         }
+        let can_upload = |bucket: &UsageBucketInput| {
+            config.hermes_pilot || bucket.source != HermesParser::SOURCE
+        };
+        // Preserve pilot history and retries while collection is disabled.
+        buckets.extend(
+            state
+                .buckets
+                .iter()
+                .filter(|bucket| !can_upload(bucket))
+                .cloned(),
+        );
         state.queue(buckets);
-        let request = usage_request(&config.device, state.pending.clone());
+        let pending = state
+            .pending
+            .iter()
+            .filter(|bucket| can_upload(bucket))
+            .cloned()
+            .collect();
+        let request = usage_request(&config.device, pending);
         request.validate()?;
         let state_path = self.dir.join(STATE);
         if dry_run {
@@ -236,13 +259,13 @@ impl App {
         save(&state_path, &state)?;
         let http = Ingest::new(&config)?;
         // Keep larger historical imports within the ingest server's JSON body limit.
-        if state.pending.is_empty() {
+        if request.buckets.is_empty() {
             http.usage(&config.device, Vec::new())?;
         } else {
-            for batch in state.pending.chunks(500) {
+            for batch in request.buckets.chunks(500) {
                 http.usage(&config.device, batch.to_vec())?;
             }
-            state.pending.clear();
+            state.pending.retain(|bucket| !can_upload(bucket));
         }
         state.last_usage_sync = Some(Utc::now().timestamp());
         save(&state_path, &state)?;
@@ -264,6 +287,16 @@ impl App {
         } else {
             println!("Collector is not configured");
         }
+        println!("hermes (family agy): skipped (placeholder)");
+        let pilot_status = if config.as_ref().is_some_and(|config| config.hermes_pilot) {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        println!(
+            "{} (independent oauth): {pilot_status}",
+            HermesParser::SOURCE
+        );
         for source in self.sources(config.as_ref())? {
             let paths = source.paths();
             println!("{}: {} detected", source.name(), paths.len());
@@ -334,6 +367,15 @@ impl App {
     }
 
     fn sources(&self, config: Option<&Config>) -> Result<Vec<Box<dyn SourceParser>>> {
+        let gemini = env_path("ANTIGRAVITY_GEMINI_DIR")
+            .or_else(|| config.and_then(|config| config.gemini_dir.clone()))
+            .unwrap_or_else(|| self.home.join(".gemini"));
+        let [cli, gui] = AgyParser::discover(&gemini);
+        let mut sources: Vec<Box<dyn SourceParser>> = vec![Box::new(cli), Box::new(gui)];
+        // TODO: Add Hermes collection for the agy family pool when its mechanism is known.
+        let Some(config) = config.filter(|config| config.hermes_pilot) else {
+            return Ok(sources);
+        };
         let hermes_home = if self.os == OsKind::Windows {
             env_path("LOCALAPPDATA")
                 .map(|base| base.join("hermes"))
@@ -341,23 +383,21 @@ impl App {
         } else {
             self.home.join(".hermes")
         };
-        let gemini = env_path("ANTIGRAVITY_GEMINI_DIR")
-            .or_else(|| config.and_then(|config| config.gemini_dir.clone()))
-            .unwrap_or_else(|| self.home.join(".gemini"));
-        let hermes_override = env_path("HERMES_HOME")
-            .or_else(|| config.and_then(|config| config.hermes_home.clone()));
-        let providers = config.map_or_else(
-            || vec!["google-ai-ultra".into()],
-            |config| config.hermes_provider.clone(),
-        );
-        let hermes = HermesParser::discover(&hermes_home, hermes_override.as_deref(), providers)?;
-        let [cli, gui] = AgyParser::discover(&gemini);
-        Ok(vec![Box::new(hermes), Box::new(cli), Box::new(gui)])
+        let hermes_override = env_path("HERMES_HOME").or_else(|| config.hermes_home.clone());
+        sources.push(Box::new(HermesParser::discover(
+            &hermes_home,
+            hermes_override.as_deref(),
+            config.hermes_provider.clone(),
+        )?));
+        Ok(sources)
     }
 }
 
 impl State {
     fn queue(&mut self, current: Vec<UsageBucketInput>) {
+        // Older collectors used `hermes` for OAuth usage. Drop queued writes with that label.
+        self.pending.retain(|bucket| bucket.source != "hermes");
+        self.buckets.retain(|bucket| bucket.source != "hermes");
         let mut pending: BTreeMap<_, _> = std::mem::take(&mut self.pending)
             .into_iter()
             .map(|bucket| (bucket_key(&bucket), bucket))

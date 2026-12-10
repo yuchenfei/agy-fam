@@ -1,10 +1,14 @@
 ---
-source: hermes
+source: hermes-pilot
 verification: verified-local
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # Hermes Agent 用量采集规格
+
+Hermes 通过 `google-ai-ultra` OAuth 使用 Google 的 Third-Party Coding Agents Pilot，目前仅管理员可用，额度独立于 Antigravity 家庭共享池。采集默认关闭，通过 `agy-agent init --hermes-pilot`（同时传入 `--server` 和 `--token`）显式启用。启用后用量以 `source = "hermes-pilot"` 上报，仅在「我的明细」中单独展示。`--hermes-provider` 可覆盖账本的 provider 过滤条件，采集源仍为 `hermes-pilot`。Hermes 实际消耗 `agy` 家庭共享额度的采集机制待接入，当前跳过。
+
+旧版采集器用 `hermes` 标记 OAuth 桶。这些桶保留在服务端数据库中，仪表盘会忽略该旧标签。启用试点后，采集器会沿用本地 Hermes 游标并以 `hermes-pilot` 上报累计桶。
 
 Hermes 的 `state.db` 保存按会话和计费路由累计的 token 与模型调用次数。`session_model_usage` 能按 `google-ai-ultra` 精确筛选**账本已归因的路由用量**。它只保存每个累计行的首末记账时间，跨桶的 5 分钟或 15 分钟历史用量只能近似归档。启动周期采集后，可以按两次快照之间的增量缩小归档误差。
 
@@ -30,7 +34,7 @@ Hermes 的 `state.db` 保存按会话和计费路由累计的 token 与模型调
 | 目标字段 | 取值 |
 | --- | --- |
 | `member_id`、`device_id` | 使用 agy-fam 的上报认证和设备登记。 |
-| `source`、`model` | 固定 `hermes`，模型取命中的账本行。 |
+| `source`、`model` | 固定 `hermes-pilot`，模型取命中的账本行。 |
 | `bucket_start` | UTC Unix 秒，`floor(t / width_s) * width_s`。每套部署固定选 `width_s=300` 或 `900`，因为服务端唯一键没有桶宽。桶为左闭右开。 |
 | `input_tokens` | `input_tokens INTEGER`，Hermes 已规范化为未缓存输入。 |
 | `cached_tokens` | `cache_read_tokens INTEGER`，缓存命中读取量。`cache_write_tokens` 是独立指标，现有目标字段无对应项，本机样本均为零。 |

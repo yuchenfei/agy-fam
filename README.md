@@ -10,7 +10,7 @@
 
 - **共享池限额可视**：展示各模型池（如 Gemini、Claude & GPT）的 5 小时与 7 天（周）剩余额度及重置倒计时。
 - **成员用量归因**：全员可访问 Web 看板，以当前登录者为「我」视角，区分**自己**与**别人**的消耗（支持下钻设备、采集源、模型维度）。
-- **多 Agent 可插拔采集**：采集端按 Agent 拆分为独立解析模块，**初始支持 `hermes` 与 `agy`（CLI / GUI）**，后续可无痛扩展其他消耗同一 Ultra 额度池的工具；覆盖 macOS / Windows / Linux 三端，零运行时依赖，只读本地日志且不上传对话内容。
+- **多 Agent 可插拔采集**：家庭共享池支持 `agy-cli` 和 `agy-gui`，可选采集独立的 `hermes-pilot` 用量。采集端覆盖 macOS / Windows / Linux，零运行时依赖，只读本地日志且不上传对话内容。
 - **单容器轻量部署**：服务端与前端一体打包进单个 Docker 容器，直接部署在 Unraid 并通过 Cloudflare Tunnel 暴露。
 
 ---
@@ -73,7 +73,7 @@
 3. **`quota_snapshots`（共享池限额时序表）**
    - `id`, `captured_at`, `source_device_id`, `pool_name`, `remaining_5h_pct`, `reset_5h_at`, `remaining_7d_pct`, `reset_7d_at`
 4. **`usage_buckets`（成员用量分桶表）**
-   - `member_id`, `device_id`, `source`（采集源，如 `hermes` / `agy-cli` / `agy-gui`，可扩展）, `model`, `bucket_start`, `input_tokens`, `cached_tokens`, `output_tokens`, `thinking_tokens`, `request_count`, `est_cost_usd`, `updated_at`
+   - `member_id`, `device_id`, `source`（采集源，如 `agy-cli` / `agy-gui` / `hermes-pilot`，可扩展）, `model`, `bucket_start`, `input_tokens`, `cached_tokens`, `output_tokens`, `thinking_tokens`, `request_count`, `est_cost_usd`, `updated_at`
    - 唯一约束：`(device_id, source, model, bucket_start)`
 5. **`settings`（全局配置表）**
    - KV 配置：`visibility_mode`（`transparent` / `anonymous_others`）、`probe_stale_minutes`（探针超时告警阈值）等。
@@ -94,14 +94,14 @@
 ## 六、采集端（`agy-agent`）设计
 
 - **子命令**：
-  - `agy-agent init --server <url> --token <token> [--probe]`：写入配置、测试连通、注册本机后台定时任务。
+  - `agy-agent init --server <url> --token <token> [--probe] [--hermes-pilot]`：写入配置并测试连通，可用 `--schedule` 注册后台定时任务。
   - `agy-agent sync`：执行一次全量已启用采集源扫描（及探针采集）并上报。
-  - `agy-agent status`：查看识别到的各 Agent 数据源（`hermes` / `agy-cli` / `agy-gui`）与最近同步状态。
+  - `agy-agent status`：查看采集源、Hermes 家庭池占位状态、试点开关与最近同步状态。
   - `agy-agent uninstall`：卸载系统定时任务并清理本地配置。
 - **可插拔采集源架构（`SourceParser` Trait）**：
   - 每个 Agent 封装为独立解析模块，统一实现「本机路径发现 → 只读增量解析 → Provider 过滤 → 归一化为 `UsageBucket`」；
   - 初始内置模块：
-    - `hermes`：解析 Hermes 本地会话/用量记录，并**按 Provider 过滤**（仅计入 `google-ai-ultra` 等共享池渠道，避免混入其他自费 API 用量）；
+    - `hermes-pilot`：仅显式启用时采集 Hermes 的 `google-ai-ultra` OAuth 独立试点用量。Hermes 的家庭共享池采集待接入。详见 [Hermes 采集规格](docs/sources/hermes.md)。
     - `agy`（拆分为 `agy-cli` / `agy-gui`）：只读解析 Antigravity 本地日志与 SQLite；
   - 后续新增其他工具（如其他 CLI / 代理网关）只需新增一个 `SourceParser` 实现，服务端与数据库无需改动。
 - **三端后台调度**：macOS `launchd` / Linux `systemd --user` timer / Windows 计划任务。

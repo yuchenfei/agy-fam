@@ -64,6 +64,81 @@ fn request(mut stream: TcpStream, fail: bool) -> serde_json::Value {
     json
 }
 
+fn sync_hermes(args: &[&str]) -> (serde_json::Value, String) {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let hermes = home
+        .path()
+        .join(if cfg!(windows) { "hermes" } else { ".hermes" });
+    fs::create_dir(&hermes).unwrap();
+    rusqlite::Connection::open(hermes.join("state.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE session_model_usage(session_id TEXT, model TEXT, billing_provider TEXT,
+                billing_base_url TEXT, billing_mode TEXT, task TEXT, first_seen REAL, last_seen REAL,
+                input_tokens INTEGER, cache_read_tokens INTEGER, output_tokens INTEGER,
+                reasoning_tokens INTEGER, api_call_count INTEGER, estimated_cost_usd REAL);
+            INSERT INTO session_model_usage VALUES
+                ('synthetic', 'example-model', 'google-ai-ultra', '', '', '', 300, 301, 10, 2, 8, 3, 1, NULL),
+                ('synthetic', 'custom-model', 'example-provider', '', '', '', 300, 301, 42, 2, 8, 3, 1, NULL);",
+        )
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let requests = thread::spawn(move || {
+        assert_eq!(
+            request(listener.accept().unwrap().0, false)["buckets"],
+            serde_json::json!([])
+        );
+        request(listener.accept().unwrap().0, false)
+    });
+    let mut init_args = vec!["init", "--server", &server, "--token", "synthetic-token"];
+    init_args.extend_from_slice(args);
+    for command in [&init_args[..], &["sync"][..]] {
+        let output = run(&config, home.path(), command);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let status = run(&config, home.path(), &["status"]);
+    assert!(status.status.success());
+    (
+        requests.join().unwrap(),
+        String::from_utf8(status.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn default_init_skips_hermes_oauth_usage() {
+    let (sync, status) = sync_hermes(&[]);
+    assert_eq!(sync["buckets"], serde_json::json!([]));
+    assert!(status.contains("hermes (family agy): skipped (placeholder)"));
+    assert!(status.contains("hermes-pilot (independent oauth): disabled"));
+}
+
+#[test]
+fn pilot_opt_in_uploads_oauth_usage_under_its_own_source() {
+    let (sync, status) = sync_hermes(&["--hermes-pilot"]);
+    let buckets = sync["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0]["source"], "hermes-pilot");
+    assert_eq!(buckets[0]["model"], "example-model");
+    assert_eq!(buckets[0]["input_tokens"], 10);
+    assert!(status.contains("hermes (family agy): skipped (placeholder)"));
+    assert!(status.contains("hermes-pilot (independent oauth): enabled"));
+}
+
+#[test]
+fn pilot_provider_override_keeps_the_independent_source() {
+    let (sync, _) = sync_hermes(&["--hermes-pilot", "--hermes-provider", "example-provider"]);
+    let buckets = sync["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0]["source"], "hermes-pilot");
+    assert_eq!(buckets[0]["model"], "custom-model");
+}
+
 #[test]
 fn init_trims_token_before_requesting_and_saving() {
     let home = tempfile::tempdir().unwrap();

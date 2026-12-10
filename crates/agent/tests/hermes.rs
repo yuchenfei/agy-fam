@@ -13,6 +13,7 @@ fn hermes_diffs_complete_routes_across_buckets_and_persists_watermark() {
     let first = parser.scan(&mut state, 300).unwrap();
     assert_eq!(first.len(), 1);
     let bucket = &first[0];
+    assert_eq!(bucket.source, "hermes-pilot");
     assert_eq!(
         (
             bucket.bucket_start,

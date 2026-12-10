@@ -512,6 +512,73 @@ async fn anonymous_summary_aggregates_others_and_personal_breakdowns_stay_scoped
 }
 
 #[tokio::test]
+async fn dashboard_keeps_hermes_oauth_out_of_family_usage() {
+    let server = TestServer::new();
+    let login = server.login(WEB).await;
+    let admin = login.cookie();
+    let member = server.create_member(admin, "Test Member").await;
+    let now = chrono::Utc::now().timestamp();
+    for (source, device, model, start, input) in [
+        ("agy-cli", "family", "gemini", now - 300, 10),
+        ("hermes-pilot", "family", "gemini", now - 300, 40),
+        ("hermes-pilot", "pilot", "pilot-model", now, 60),
+        ("hermes", "legacy", "legacy-model", now, 30),
+    ] {
+        let mut body = usage(device, input);
+        let bucket = &mut body["buckets"][0];
+        bucket["source"] = json!(source);
+        bucket["model"] = json!(model);
+        bucket["bucket_start"] = json!(start);
+        ingest(&server, "usage", INGEST, body)
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    let mut body = usage("other-pilot", 300);
+    body["buckets"][0]["source"] = json!("hermes-pilot");
+    ingest(&server, "usage", &member.ingest_token, body)
+        .await
+        .expect_status(StatusCode::OK);
+
+    for visibility in ["transparent", "anonymous_others"] {
+        settings(&server, admin, json!({"visibility_mode": visibility})).await;
+        let view = summary(&server, admin).await;
+        let comparison: Vec<_> = view
+            .members
+            .iter()
+            .map(|entry| (entry.is_self, entry.totals.input_tokens))
+            .collect();
+        assert_eq!(comparison, [(true, 10), (false, 0)]);
+    }
+
+    let personal: DashboardMeResponse = server
+        .request(
+            "GET",
+            "/api/v1/dashboard/me",
+            Some((header::COOKIE, admin)),
+            None,
+        )
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(personal.totals.input_tokens, 10);
+    assert_eq!(personal.totals.request_count, 1);
+    let sources: Vec<_> = personal
+        .by_source
+        .iter()
+        .map(|entry| (entry.source.as_str(), entry.totals.input_tokens))
+        .collect();
+    assert_eq!(sources, [("agy-cli", 10), ("hermes-pilot", 100)]);
+    assert_eq!(personal.by_model.len(), 1);
+    assert_eq!(personal.by_model[0].model, "gemini");
+    assert_eq!(personal.by_model[0].totals, personal.totals);
+    assert_eq!(personal.by_device.len(), 1);
+    assert_eq!(personal.by_device[0].device_id, "family");
+    assert_eq!(personal.by_device[0].totals, personal.totals);
+    assert_eq!(personal.time_series.len(), 1);
+    assert_eq!(personal.time_series[0].bucket_start, now - 300);
+    assert_eq!(personal.time_series[0].totals, personal.totals);
+}
+
+#[tokio::test]
 async fn rotation_replaces_both_tokens_and_revokes_existing_cookies() {
     let server = TestServer::new();
     let admin = server.login(WEB).await;

@@ -33,6 +33,9 @@ const SUMS: &str = "COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.cached_toke
     COALESCE(SUM(u.output_tokens), 0), COALESCE(SUM(u.thinking_tokens), 0),
     COALESCE(SUM(u.request_count), 0), SUM(u.est_cost_usd)";
 
+// Older collectors reported OAuth usage under `hermes`.
+const FAMILY_SOURCE: &str = "u.source NOT IN ('hermes-pilot', 'hermes')";
+
 fn totals(row: &Row<'_>, offset: usize) -> rusqlite::Result<UsageTotals> {
     Ok(UsageTotals {
         input_tokens: row.get(offset)?,
@@ -114,7 +117,8 @@ fn member_summaries(
     let mut statement = conn.prepare(&format!(
         "SELECT CASE WHEN ?4 OR m.id = ?1 THEN m.id END,
                 CASE WHEN ?4 OR m.id = ?1 THEN m.name END, m.id = ?1, {SUMS}
-         FROM members m LEFT JOIN usage_buckets u ON m.id = u.member_id AND u.bucket_start BETWEEN ?2 AND ?3
+         FROM members m LEFT JOIN usage_buckets u ON m.id = u.member_id
+             AND u.bucket_start BETWEEN ?2 AND ?3 AND {FAMILY_SOURCE}
          GROUP BY {group} ORDER BY m.id = ?1 DESC, m.id",
     ))?;
     let rows = statement.query_map(params![member_id, start, end, reveal], |row| {
@@ -163,12 +167,14 @@ pub(crate) async fn me(
         let start = ts - range.seconds();
         let bindings = params![member.id, start, ts];
         let tx = db.conn.transaction()?;
-        let filter = "WHERE u.member_id = ?1 AND u.bucket_start BETWEEN ?2 AND ?3";
+        let member_filter = "WHERE u.member_id = ?1 AND u.bucket_start BETWEEN ?2 AND ?3";
+        let filter = format!("{member_filter} AND {FAMILY_SOURCE}");
         let overall = tx.query_row(
             &format!("SELECT {SUMS} FROM usage_buckets u {filter}"), bindings, |row| totals(row, 0),
         )?;
         let by_source = tx.prepare(&format!(
-            "SELECT u.source, {SUMS} FROM usage_buckets u {filter} GROUP BY u.source ORDER BY u.source",
+            "SELECT u.source, {SUMS} FROM usage_buckets u {member_filter} AND u.source <> 'hermes'
+             GROUP BY u.source ORDER BY u.source",
         ))?.query_map(bindings, |r| Ok(SourceBreakdown { source: r.get(0)?, totals: totals(r, 1)? }))?
             .collect::<rusqlite::Result<_>>()?;
         let by_model = tx.prepare(&format!(

@@ -106,12 +106,20 @@ export function MyDetails({ range, expired }: Props) {
   const load = useCallback((signal: AbortSignal) => api.details(range, signal), [range])
   const { data, error, retry } = useResource(load, expired)
   if (!data) return <LoadState error={error} retry={retry} />
+  const pilot = data.by_source.find(({ source }) => source === 'hermes-pilot')
+  const familySources = data.by_source.filter(({ source }) => source !== 'hermes-pilot')
   return <div className="stack">
-    <section className="panel"><div className="section-heading"><h2>Token 用量趋势</h2><span>{count(total(data.totals))} Token · {count(data.totals.request_count)} 次调用</span></div><Trend data={data} now={Date.now() / 1000} /></section>
+    <section className="panel"><div className="section-heading"><h2>家庭池 Token 用量趋势</h2><span>{count(total(data.totals))} Token · {count(data.totals.request_count)} 次调用</span></div><Trend data={data} now={Date.now() / 1000} /></section>
     <div className="breakdown-grid">
-      <Breakdown title="按采集源" rows={data.by_source.map(({ source, totals }) => ({ key: source, label: source, totals }))} />
+      <Breakdown title="按采集源" rows={familySources.map(({ source, totals }) => ({ key: source, label: source, totals }))} />
       <Breakdown title="按模型" rows={data.by_model.map(({ model, totals }) => ({ key: model, label: model, totals }))} />
       <Breakdown title="按设备" rows={data.by_device.map(({ device_id, device_name, os, totals }) => ({ key: device_id, label: `${device_name} · ${osLabel[os]}`, totals }))} />
     </div>
+    {pilot && <section className="panel" aria-labelledby="hermes-pilot-title">
+      <h2 id="hermes-pilot-title">Hermes 独立试点额度（不计入家庭池）</h2>
+      <Table columns={['总 Token', '调用次数']}>
+        <tr><td>{count(total(pilot.totals))}</td><td>{count(pilot.totals.request_count)}</td></tr>
+      </Table>
+    </section>}
   </div>
 }
