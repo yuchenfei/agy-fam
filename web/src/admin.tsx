@@ -1,175 +1,140 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, ApiError, type AdminMember, type Credentials, type Member, type Role, type Settings, type Visibility } from './api'
-import { age, Copy, dateTime, Empty, LoadState, message, osLabel, Table, useClock, useResource } from './ui'
+import { useState } from 'react'
+import { api, type AdminMember, type Member, type Role, type Settings, type Visibility } from './api'
+import { DeviceList } from './devices'
+import { useFormAction } from './forms'
+import { LoadState, Modal, roleLabel, Table, TokenResult, useResource } from './ui'
 
-const roleLabel = { admin: '管理员', member: '成员' }
-
-async function loadAdmin(signal: AbortSignal) {
-  const [members, devices, settings] = await Promise.all([api.members(signal), api.devices(signal), api.settings(signal)])
-  return { members, devices, settings }
+const actionLabel = {
+  create: '新建成员', rename: '改名', disable: '停用', enable: '启用', reset: '重置登录激活码', rotate: '轮转设备 Token',
 }
+type Action = { kind: 'create' } | { kind: Exclude<keyof typeof actionLabel, 'create'>; member: AdminMember }
+type Result = { title: string; webToken?: string; ingestToken?: string; initialDevice?: boolean; expiresSession?: boolean }
 
-type Action = { kind: 'create' } | { kind: 'toggle' | 'rotate'; member: AdminMember }
-
-function Modal({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy: boolean }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { ref.current?.showModal() }, [])
-  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={(event) => {
-    event.preventDefault()
-    if (!busy) close()
-  }}><h2 id="dialog-title">{title}</h2>{children}</dialog>
-}
-
-function TokenResult({ credentials, close }: { credentials: Credentials; close: () => void }) {
-  return <Modal title={`${credentials.member.name}的凭证`} close={close} busy={false}>
-    <p className="muted">请先复制并妥善保存。关闭后无法再次查看这组凭证。</p>
-    {([
-      ['网页访问 Token', credentials.web_token], ['设备上报 Token', credentials.ingest_token],
-    ] as const).map(([label, token]) => <div className="token-field" key={label}>
-      <label>{label}<input readOnly value={token} onFocus={(event) => event.currentTarget.select()} /></label>
-      <Copy text={token} />
-    </div>)}
-    <div className="dialog-actions"><button className="primary" onClick={close}>完成</button></div>
-  </Modal>
-}
-
-function MemberAction({ action, close, updated, failed }: { action: Action; close: () => void; updated: (member: AdminMember, tokens?: Credentials) => void; failed: (error: unknown) => void }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const title = action.kind === 'create' ? '新建成员' : action.kind === 'rotate' ? '轮换 Token' : action.member.enabled ? '停用成员' : '启用成员'
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    const values = new FormData(event.currentTarget)
-    const name = String(values.get('name') ?? '').trim()
-    if (action.kind === 'create' && !name) {
-      setError('请输入成员名称')
-      return
-    }
-    setBusy(true)
-    setError('')
-    try {
-      if (action.kind === 'toggle') {
-        const { member } = await api.setEnabled(action.member.id, !action.member.enabled)
-        updated(member)
-      } else {
-        const tokens = action.kind === 'create'
-          ? await api.createMember(name, values.get('role') as Role)
-          : await api.rotate(action.member.id)
-        updated(tokens.member, tokens)
-      }
-    } catch (error) {
-      failed(error)
-      setError(message(error))
-    } finally {
-      setBusy(false)
-    }
-  }
+function MemberAction({ action, close, updated, showResult, expired, viewerId }: {
+  action: Action; close: () => void; updated: (member: AdminMember) => void; showResult: (result: Result) => void
+  expired: () => void; viewerId: number
+}) {
+  const { submit, busy, feedback } = useFormAction(expired)
+  const title = actionLabel[action.kind]
   return <Modal title={title} close={close} busy={busy}>
-    <form onSubmit={(event) => void submit(event)}>
-      {action.kind === 'create' ? <div className="form-fields">
-        <label>成员名称<input name="name" autoFocus required /></label>
-        <label>角色<select name="role" defaultValue="member"><option value="member">成员</option><option value="admin">管理员</option></select></label>
-      </div> : <p>确认{title}「{action.member.name}」？{action.kind === 'rotate' && '旧凭证和现有会话将立即失效。'}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" disabled={busy} onClick={close}>取消</button><button className="primary" type="submit" disabled={busy}>{busy ? '正在提交…' : title}</button></div>
+    <form onSubmit={submit(async (fields) => {
+      const name = String(fields.get('name') ?? '').trim()
+      if (action.kind === 'create') {
+        const { member, web_token, ingest_token } = await api.createMember(name, fields.get('role') as Role)
+        updated(member)
+        showResult({ title: `${member.name}的首次激活凭证`, webToken: web_token, ingestToken: ingest_token, initialDevice: true })
+      } else if (action.kind === 'reset') {
+        const { member, web_token } = await api.resetLogin(action.member.id)
+        updated(member)
+        showResult({ title: `${member.name}的新激活凭证`, webToken: web_token, expiresSession: member.id === viewerId })
+      } else if (action.kind === 'rotate') {
+        const { ingest_token } = await api.rotateMemberIngestToken(action.member.id)
+        showResult({ title: `${action.member.name}的新设备 Token`, ingestToken: ingest_token })
+      } else {
+        const { member } = await api.updateMember(action.member.id, action.kind === 'rename' ? { name } : { enabled: action.kind === 'enable' })
+        updated(member)
+        if (!member.enabled && member.id === viewerId) expired()
+      }
+      close()
+    })}>
+      {action.kind === 'create' || action.kind === 'rename' ? <div className="form-fields">
+        <label>显示名<input name="name" defaultValue={action.kind === 'rename' ? action.member.name : ''} required /></label>
+        {action.kind === 'create' && <label>角色<select name="role" defaultValue="member">
+          <option value="member">成员</option><option value="admin">管理员</option>
+        </select></label>}
+      </div> : <div className="form-fields">
+        <p>确认对「{action.member.name}」执行{title}？</p>
+        {action.kind === 'reset' && <p>当前密码和登录会话将失效，设备上报不受影响。</p>}
+        {action.kind === 'rotate' && <p>旧设备 Token 将立即失效，需要更新设备配置才能继续上报。</p>}
+      </div>}
+      {feedback}
+      <div className="dialog-actions"><button type="button" disabled={busy} onClick={close}>取消</button>
+        <button className="primary" type="submit" disabled={busy}>{busy ? '正在提交…' : title}</button>
+      </div>
     </form>
   </Modal>
 }
 
-function SettingsForm({ settings, saved, failed }: { settings: Settings; saved: (settings: Settings) => void; failed: (error: unknown) => void }) {
-  const [busy, setBusy] = useState(false)
-  const [status, setStatus] = useState('')
-  const [error, setError] = useState(false)
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    const values = new FormData(event.currentTarget)
-    setBusy(true)
-    setStatus('')
-    setError(false)
-    try {
-      saved(await api.saveSettings({
-        visibility_mode: values.get('visibility_mode') as Visibility,
-        probe_stale_minutes: Number(values.get('probe_stale_minutes')),
-      }))
-      setStatus('已保存')
-    } catch (error) {
-      failed(error)
-      setError(true)
-      setStatus(message(error))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return <section className="panel"><h2>看板设置</h2>
-    <form className="settings-form" onSubmit={(event) => void submit(event)}>
-      <label>成员用量可见度<select name="visibility_mode" defaultValue={settings.visibility_mode}>
-        <option value="transparent">实名透明</option><option value="anonymous_others">其他成员匿名合计</option>
+function GlobalSettings({ members, expired, thresholdChanged }: {
+  members: AdminMember[]; expired: () => void; thresholdChanged: (minutes: number) => void
+}) {
+  const settings = useResource(api.settings, expired)
+  const devices = useResource(api.adminDevices, expired)
+  const [saved, setSaved] = useState<Settings>()
+  const { submit, busy, feedback } = useFormAction(expired)
+  const current = saved ?? settings.data
+
+  return <section className="panel settings-panel" aria-labelledby="global-settings-title">
+    <h2 id="global-settings-title">看板设置与全局设备</h2>
+    {current ? <form className="settings-form" onSubmit={submit(async (fields) => {
+      const updated = await api.saveSettings({
+        visibility_mode: fields.get('visibility_mode') as Visibility,
+        probe_stale_minutes: Number(fields.get('probe_stale_minutes')),
+      })
+      setSaved(updated)
+      thresholdChanged(updated.probe_stale_minutes)
+    }, '已保存看板设置')}>
+      <label>成员用量可见度<select name="visibility_mode" defaultValue={current.visibility_mode}>
+        <option value="transparent">透明</option><option value="anonymous_others">匿名他人</option>
       </select></label>
-      <label>探针超时阈值（分钟）<input type="number" name="probe_stale_minutes" min={0} max={4294967295} defaultValue={settings.probe_stale_minutes} required /></label>
+      <label>探针超时阈值（分钟）<input type="number" name="probe_stale_minutes" min={0} max={4294967295}
+        defaultValue={current.probe_stale_minutes} required /></label>
       <button type="submit" className="primary" disabled={busy}>{busy ? '正在保存…' : '保存设置'}</button>
-      {status && <span className={error ? 'form-error' : 'muted'} role={error ? 'alert' : 'status'}>{status}</span>}
-    </form>
+      {feedback}
+    </form> : <LoadState error={settings.error} retry={settings.retry} />}
+    <div className="section-heading settings-divider"><h3>全员设备与探针心跳</h3><button onClick={devices.retry}>刷新</button></div>
+    {devices.data && current
+      ? <DeviceList devices={devices.data} staleMinutes={current.probe_stale_minutes} members={members} />
+      : <LoadState error={devices.error ?? settings.error} retry={devices.error ? devices.retry : settings.retry} />}
   </section>
 }
 
-export function Admin({ viewer, expired }: { viewer: Member; expired: () => void }) {
-  const { data, error, retry } = useResource(loadAdmin, expired)
-  if (!data) return <LoadState error={error} retry={retry} />
-  return <AdminData data={data} viewer={viewer} expired={expired} refresh={retry} />
-}
-
-function AdminData({ data, viewer, expired, refresh }: { data: Awaited<ReturnType<typeof loadAdmin>>; viewer: Member; expired: () => void; refresh: () => void }) {
-  const [members, setMembers] = useState(data.members)
-  const [settings, setSettings] = useState(data.settings)
+export function AdminPanels({ viewer, version, expired, updated, thresholdChanged }: {
+  viewer: Member; version?: string; expired: () => void; updated: (member: Member) => void
+  thresholdChanged: (minutes: number) => void
+}) {
+  const loaded = useResource(api.members, expired)
+  const [changed, setChanged] = useState<AdminMember[]>()
   const [action, setAction] = useState<Action>()
-  const [credentials, setCredentials] = useState<Credentials>()
-  const now = useClock()
-  const names = new Map(members.map((member) => [member.id, member.name]))
-  const enabled = new Set(members.filter((member) => member.enabled).map((member) => member.id))
-  function updated(member: AdminMember, tokens?: Credentials) {
-    setMembers((previous) => previous.some(({ id }) => id === member.id)
-      ? previous.map((entry) => entry.id === member.id ? member : entry) : [...previous, member])
-    setAction(undefined)
-    if (tokens) setCredentials(tokens)
-    else if (!member.enabled && member.id === viewer.id) expired()
+  const [result, setResult] = useState<Result>()
+  const members = (changed ?? loaded.data)?.map((member) => member.id === viewer.id
+    ? { ...member, name: viewer.name, username: viewer.username } : member)
+
+  function updateMember(member: AdminMember) {
+    setChanged((previous) => {
+      const list = previous ?? loaded.data ?? []
+      return list.some(({ id }) => id === member.id)
+        ? list.map((entry) => entry.id === member.id ? member : entry) : [...list, member]
+    })
+    if (member.id === viewer.id) updated({ ...viewer, name: member.name })
   }
-  function failed(error: unknown) {
-    if (error instanceof ApiError && error.status === 401) expired()
-  }
-  return <div className="stack">
-    <section className="panel"><div className="section-heading"><h2>成员</h2><button className="primary" onClick={() => setAction({ kind: 'create' })}>新建成员</button></div>
-      <Table columns={['姓名', '角色', '状态', '创建时间', '操作']}>
+
+  return <>
+    <section className="panel settings-panel" aria-labelledby="members-title">
+      <div className="section-heading"><div><h2 id="members-title">成员管理</h2>
+        {version && <p className="muted">服务端版本 v{version}</p>}
+      </div><button className="primary" disabled={!members} onClick={() => setAction({ kind: 'create' })}>新建成员</button></div>
+      {members ? <Table columns={['显示名', '登录用户名', '密码状态', '角色', '启停状态', '操作']}>
         {members.map((member) => <tr key={member.id}>
           <th scope="row">{member.name}{member.id === viewer.id && <span className="self-label">我</span>}</th>
-          <td>{roleLabel[member.role]}</td><td>{member.enabled ? '已启用' : '已停用'}</td><td>{dateTime(member.created_at)}</td>
-          <td><div className="flex gap-2"><button onClick={() => setAction({ kind: 'toggle', member })}>{member.enabled ? '停用' : '启用'}</button><button onClick={() => setAction({ kind: 'rotate', member })}>轮换 Token</button></div></td>
+          <td>{member.username ?? '—'}</td><td>{member.has_password ? '已配置' : '待激活'}</td>
+          <td>{roleLabel[member.role]}</td><td>{member.enabled ? '已启用' : '已停用'}</td>
+          <td><div className="member-actions">
+            <button onClick={() => setAction({ kind: 'rename', member })}>改名</button>
+            <button onClick={() => setAction({ kind: member.enabled ? 'disable' : 'enable', member })}>{member.enabled ? '停用' : '启用'}</button>
+            <button onClick={() => setAction({ kind: 'reset', member })}>重置登录激活码</button>
+            <button onClick={() => setAction({ kind: 'rotate', member })}>轮转设备 Token</button>
+          </div></td>
         </tr>)}
-      </Table>
+      </Table> : <LoadState error={loaded.error} retry={loaded.retry} />}
     </section>
-    <section className="panel"><div className="section-heading"><h2>设备与探针心跳</h2><button onClick={refresh}>刷新</button></div>
-      {data.devices.length === 0 ? <Empty>暂无设备上报心跳</Empty> : <>
-        <p className="muted">心跳状态按 {settings.probe_stale_minutes} 分钟阈值显示</p>
-        <Table columns={['设备', '成员', '系统', '版本', '类型', '状态', '最后心跳']}>
-          {data.devices.map((device) => {
-            const active = enabled.has(device.member_id)
-            const fresh = now - device.last_seen_at <= settings.probe_stale_minutes * 60
-            return <tr key={device.id}>
-              <th scope="row" title={device.id}>{device.device_name}</th><td>{names.get(device.member_id) ?? device.member_id}</td>
-              <td>{osLabel[device.os]}</td><td>{device.agent_version}</td><td>{device.is_quota_probe ? '额度探针' : '用量采集'}</td>
-              <td><span className={`status ${active && fresh ? 'healthy' : 'warning'}`}>{!active ? '已停用' : fresh ? '在线' : '心跳超时'}</span></td>
-              <td title={dateTime(device.last_seen_at)}>{age(device.last_seen_at, now)} 分钟前</td>
-            </tr>
-          })}
-        </Table>
-      </>}
-    </section>
-    <SettingsForm settings={settings} saved={setSettings} failed={failed} />
-    {action && <MemberAction action={action} close={() => setAction(undefined)} updated={updated} failed={failed} />}
-    {credentials && <TokenResult credentials={credentials} close={() => {
-      if (credentials.member.id === viewer.id) expired()
-      setCredentials(undefined)
-    }} />}
-  </div>
+    <GlobalSettings members={members ?? []} expired={expired} thresholdChanged={thresholdChanged} />
+    {action && <MemberAction action={action} viewerId={viewer.id} close={() => setAction(undefined)}
+      updated={updateMember} showResult={setResult} expired={expired} />}
+    {result && <TokenResult title={result.title} webToken={result.webToken} ingestToken={result.ingestToken}
+      initialDevice={result.initialDevice} close={() => {
+        setResult(undefined)
+        if (result.expiresSession) expired()
+      }} />}
+  </>
 }

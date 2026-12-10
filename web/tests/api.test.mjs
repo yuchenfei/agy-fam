@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const source = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8')
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+})
+const { api, ApiError } = await import(`data:text/javascript,${encodeURIComponent(outputText)}`)
+
+function expectRequest(t, method, path, body, response = new Response(null, { status: 204 })) {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, `/api/v1${path}`)
+    assert.equal(options.method, method)
+    assert.deepEqual(options.body && JSON.parse(options.body), body)
+    return response
+  })
+}
+
+test('password login sends username and password without a token', async (t) => {
+  expectRequest(t, 'POST', '/auth/login', { username: 'member', password: 'test-password' })
+  await api.login({ username: 'member', password: 'test-password' })
+})
+
+test('activation login sends only the activation token', async (t) => {
+  expectRequest(t, 'POST', '/auth/login', { token: 'test-activation' })
+  await api.login({ token: 'test-activation' })
+})
+
+test('a configured-account response is distinguishable from a bad password', async (t) => {
+  expectRequest(t, 'POST', '/auth/login', { token: 'test-activation' }, Response.json(
+    { error: 'account already configured; sign in with username and password' }, { status: 401 },
+  ))
+  await assert.rejects(api.login({ token: 'test-activation' }), { name: 'Error', status: 401, message: '账号已配置，请使用用户名和密码登录' })
+})
+
+test('rate limiting displays the delay from Retry-After', async (t) => {
+  expectRequest(t, 'POST', '/auth/login', { username: 'member', password: 'test-password' }, Response.json(
+    { error: 'too many failed login attempts' }, { status: 429, headers: { 'Retry-After': '42' } },
+  ))
+  await assert.rejects(api.login({ username: 'member', password: 'test-password' }), (error) => {
+    assert.ok(error instanceof ApiError)
+    assert.equal(error.status, 429)
+    assert.match(error.message, /42 秒/)
+    return true
+  })
+})

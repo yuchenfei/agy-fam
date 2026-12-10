@@ -3,7 +3,9 @@ export type Range = '5h' | '7d' | '30d'
 export type Role = 'admin' | 'member'
 export type Visibility = 'transparent' | 'anonymous_others'
 export type Os = 'macos' | 'linux' | 'windows'
-export type Member = { id: number; name: string; role: Role }
+type MemberView = { id: number; name: string; role: Role; username: string | null }
+export type Member = MemberView & { needs_credential_setup: boolean }
+export type LoginRequest = { username: string; password: string } | { token: string }
 export type Usage = {
   input_tokens: number
   cached_tokens: number
@@ -36,8 +38,14 @@ export type Details = {
   time_series: { bucket_start: number; totals: Usage }[]
 }
 export type Guide = { macos_command: string; linux_command: string; windows_command: string }
-export type AdminMember = Member & { enabled: boolean; created_at: number }
-export type Credentials = { member: AdminMember; web_token: string; ingest_token: string }
+export type AdminMember = MemberView & { enabled: boolean; created_at: number; has_password: boolean }
+type ResetLoginResponse = { member: AdminMember; web_token: string }
+type RotateIngestTokenResponse = { ingest_token: string }
+type CreateMemberResponse = ResetLoginResponse & RotateIngestTokenResponse
+type UpdateProfileRequest = { username?: string; name?: string }
+type SetupCredentialsRequest = { username: string; name?: string; password: string }
+type ChangePasswordRequest = { current_password: string; new_password: string }
+type UpdateMemberRequest = { name?: string; role?: Role; enabled?: boolean }
 export type Device = {
   id: string
   member_id: number
@@ -50,10 +58,24 @@ export type Device = {
 export type Settings = { visibility_mode: Visibility; probe_stale_minutes: number }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public detail?: string) {
     super(message)
   }
 }
+
+const errorLabels = new Map([
+  ['authentication required', '凭证无效或登录已过期'],
+  ['invalid username or password', '用户名或密码错误'],
+  ['invalid current password', '当前密码错误'],
+  ['account already configured; sign in with username and password', '账号已配置，请使用用户名和密码登录'],
+  ['account credentials are already configured', '账号已完成设密，请重新登录'],
+  ['username is already in use', '该登录用户名已被占用'],
+  ['username must be 3–32 characters from [a-z0-9._-]', '登录用户名须为 3–32 位小写字母、数字、点、下划线或连字符'],
+  ['password must be at least 8 characters', '密码至少需要 8 个字符'],
+  ['member name must not be blank', '显示名不能为空'],
+  ['administrator role required', '需要管理员权限'],
+  ['internal server error', '服务端发生错误，请重试'],
+])
 
 async function request<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
@@ -63,10 +85,15 @@ async function request<T>(path: string, method = 'GET', body?: object, signal?: 
   })
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
-    const message = response.status === 401 ? '凭证无效或登录已过期'
-      : response.status === 403 ? '需要管理员权限'
-      : detail?.error ?? `请求失败（${response.status}）`
-    throw new ApiError(response.status, message)
+    const serverError = typeof detail?.error === 'string' ? detail.error : undefined
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get('Retry-After'))
+      throw new ApiError(429, `登录失败次数过多，请${seconds > 0 ? `等待 ${seconds} 秒后` : '稍后'}重试`)
+    }
+    const message = serverError
+      ? errorLabels.get(serverError) ?? serverError
+      : `请求失败（${response.status}）`
+    throw new ApiError(response.status, message, serverError)
   }
   return (response.status === 204 ? undefined : await response.json()) as T
 }
@@ -81,17 +108,23 @@ async function health(signal: AbortSignal): Promise<Health> {
 
 export const api = {
   health,
-  login: (token: string) => request<{ member: Member }>('/auth/login', 'POST', { token }),
+  login: (credentials: LoginRequest) => request<{ member: Member }>('/auth/login', 'POST', credentials),
+  setup: (credentials: SetupCredentialsRequest) => request<Member>('/account/setup', 'POST', credentials),
+  updateProfile: (profile: UpdateProfileRequest) => request<Member>('/account/profile', 'PATCH', profile),
+  changePassword: (password: ChangePasswordRequest) => request<void>('/account/password', 'POST', password),
+  myDevices: (signal: AbortSignal) => request<Device[]>('/account/devices', 'GET', undefined, signal),
+  rotateMyIngestToken: () => request<RotateIngestTokenResponse>('/account/rotate-ingest-token', 'POST'),
   viewer: () => request<Member>('/auth/me'),
   logout: () => request<void>('/auth/logout', 'POST'),
   summary: (range: Range, signal: AbortSignal) => request<Summary>(`/dashboard/summary?range=${range}`, 'GET', undefined, signal),
   details: (range: Range, signal: AbortSignal) => request<Details>(`/dashboard/me?range=${range}`, 'GET', undefined, signal),
   guide: (signal: AbortSignal) => request<Guide>('/dashboard/install-guide', 'GET', undefined, signal),
   members: (signal: AbortSignal) => request<AdminMember[]>('/admin/members', 'GET', undefined, signal),
-  devices: (signal: AbortSignal) => request<Device[]>('/admin/devices', 'GET', undefined, signal),
+  adminDevices: (signal: AbortSignal) => request<Device[]>('/admin/devices', 'GET', undefined, signal),
   settings: (signal: AbortSignal) => request<Settings>('/admin/settings', 'GET', undefined, signal),
-  createMember: (name: string, role: Role) => request<Credentials>('/admin/members', 'POST', { name, role }),
-  setEnabled: (id: number, enabled: boolean) => request<{ member: AdminMember }>(`/admin/members/${id}`, 'PATCH', { enabled }),
-  rotate: (id: number) => request<Credentials>(`/admin/members/${id}?rotate_tokens=true`, 'PATCH', {}),
+  createMember: (name: string, role: Role) => request<CreateMemberResponse>('/admin/members', 'POST', { name, role }),
+  updateMember: (id: number, update: UpdateMemberRequest) => request<{ member: AdminMember }>(`/admin/members/${id}`, 'PATCH', update),
+  resetLogin: (id: number) => request<ResetLoginResponse>(`/admin/members/${id}/reset-login`, 'POST'),
+  rotateMemberIngestToken: (id: number) => request<RotateIngestTokenResponse>(`/admin/members/${id}/rotate-ingest-token`, 'POST'),
   saveSettings: (settings: Settings) => request<Settings>('/admin/settings', 'PATCH', settings),
 }

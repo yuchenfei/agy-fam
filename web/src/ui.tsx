@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ApiError, type Usage } from './api'
 
 export const count = new Intl.NumberFormat('zh-CN').format
@@ -9,6 +9,7 @@ export const ratio = (part: number, all: number) => all > 0 ? percent(part / all
 export const age = (seen: number, now: number) => Math.max(0, Math.floor((now - seen) / 60))
 export const message = (error: unknown) => error instanceof ApiError ? error.message : '连接失败，请重试'
 export const osLabel = { macos: 'macOS', linux: 'Linux', windows: 'Windows' }
+export const roleLabel = { admin: '管理员', member: '成员' }
 
 export function useClock() {
   const [now, setNow] = useState(() => Date.now() / 1000)
@@ -60,6 +61,42 @@ export function Table({ columns, children }: { columns: string[]; children: Reac
   return <div className="table-scroll"><table><thead><tr>
     {columns.map((column) => <th key={column} scope="col">{column}</th>)}
   </tr></thead><tbody>{children}</tbody></table></div>
+}
+
+export function Modal({ title, children, close, busy = false }: {
+  title: string; children: ReactNode; close: () => void; busy?: boolean
+}) {
+  const id = useId()
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { ref.current?.showModal() }, [])
+  return <dialog ref={ref} aria-labelledby={id} onCancel={(event) => {
+    event.preventDefault()
+    if (!busy) close()
+  }}><h2 id={id}>{title}</h2>{children}</dialog>
+}
+
+export function TokenResult({ title, webToken, ingestToken, initialDevice = false, close }: {
+  title: string; webToken?: string; ingestToken?: string; initialDevice?: boolean; close: () => void
+}) {
+  const fields: [label: string, value: string][] = []
+  if (webToken) {
+    const link = new URL('/', window.location.origin)
+    link.searchParams.set('token', webToken)
+    fields.push(['首次激活链接', link.href], ['激活 Token', webToken])
+  }
+  if (ingestToken) fields.push([initialDevice ? '初始设备 Token' : '新设备 Token', ingestToken])
+  const command = ingestToken && !initialDevice ? `~/.local/bin/agy-agent config set --token ${ingestToken}` : undefined
+
+  return <Modal title={title} close={close}>
+    <p className="muted">请先复制并妥善保存。关闭后将无法再次查看。</p>
+    {fields.map(([label, value]) => <div className="token-field" key={label}>
+      <label>{label}<input readOnly value={value} onFocus={(event) => event.currentTarget.select()} /></label>
+      <Copy text={value} />
+    </div>)}
+    {webToken && !initialDevice && <p className="muted mt-3">本次重置不影响设备上报。</p>}
+    {command && <div className="token-field"><p>在每台设备上更新 Token</p><pre><code>{command}</code></pre><Copy text={command} /></div>}
+    <div className="dialog-actions"><button className="primary" onClick={close}>完成</button></div>
+  </Modal>
 }
 
 export function Empty({ children }: { children: ReactNode }) {

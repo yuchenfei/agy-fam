@@ -48,7 +48,9 @@
 .topbar nav a { padding: .55rem .75rem; border-radius: .55rem; color: var(--muted); white-space: nowrap; font-weight: 650; }
 .topbar nav a:hover, .topbar nav a[aria-current] { color: var(--accent); background: var(--accent-soft); }
 .account { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: .7rem; }
-.account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.account-badge { min-width: 0; display: grid; line-height: 1.35; }
+.account-badge > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-badge span { font-weight: 650; }
 .workspace { width: 100%; max-width: 76rem; margin: 0 auto; padding: clamp(1.4rem, 4vw, 2.8rem) clamp(1rem, 4vw, 2.5rem) 2rem; }
 .site-footer { margin-top: auto; padding: .9rem 1rem; display: flex; justify-content: center; gap: .8rem; }
 .site-footer a { text-decoration: underline; text-underline-offset: .15em; }
@@ -98,7 +100,14 @@ pre { padding: 1rem; border-radius: .6rem; background: var(--subtle); font-size:
 .auth-shell { flex: 1; display: grid; place-items: center; padding: 1rem; }
 .auth-panel { width: min(100%, 28rem); padding: clamp(1.25rem, 6vw, 2.5rem); border-top: 4px solid var(--accent); }
 .auth-panel h1 { margin: 1rem 0 1.3rem; font-size: clamp(1.6rem, 6vw, 2rem); }
-.auth-panel form, .form-fields { display: grid; gap: .75rem; }
+.form-fields { display: grid; gap: .75rem; }
+.text-button { margin-top: 1rem; padding: .25rem 0; min-height: auto; border: 0; background: transparent; color: var(--accent); white-space: normal; text-align: start; text-decoration: underline; text-underline-offset: .2em; }
+.personal-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1.5rem 2rem; margin-top: 1rem; }
+.personal-forms form { align-content: start; }
+.personal-forms .primary { justify-self: start; }
+.settings-panel h3 { font-size: 1.05rem; }
+.settings-divider { border-top: 1px solid var(--line); margin-top: 1.5rem; padding-top: 1rem; }
+.member-actions { display: flex; flex-wrap: wrap; gap: .4rem; min-width: 17rem; }
 .form-error { color: #9c2319; font-weight: 650; }
 .primary { background: var(--accent); border-color: var(--accent); color: white; }
 .primary:hover:not(:disabled) { background: #00534d; }
