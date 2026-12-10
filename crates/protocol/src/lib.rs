@@ -10,6 +10,11 @@ pub use members::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct ErrorResponse {
+    pub error: String,
+}
+
 /// Returns the start of the epoch-aligned bucket containing `ts_sec`.
 ///
 /// # Panics

@@ -3,12 +3,14 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::json;
+use protocol::ErrorResponse;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("authentication required")]
     Unauthorized,
+    #[error("{0}")]
+    IngestUnauthorized(&'static str),
     #[error("administrator role required")]
     Forbidden,
     #[error("member not found")]
@@ -30,7 +32,7 @@ pub enum Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Unauthorized | Self::IngestUnauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::DeviceConflict => StatusCode::CONFLICT,
@@ -45,6 +47,6 @@ impl IntoResponse for Error {
         } else {
             self.to_string()
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        (status, Json(ErrorResponse { error: message })).into_response()
     }
 }

@@ -19,6 +19,11 @@ pub enum Error {
     Validation(#[from] protocol::ValidationError),
     #[error("{0}")]
     Http(#[from] reqwest::Error),
+    #[error("HTTP {status}{detail}")]
+    HttpStatus {
+        status: reqwest::StatusCode,
+        detail: String,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

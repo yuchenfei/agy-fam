@@ -47,7 +47,10 @@ impl TestServer {
     ) -> Reply {
         let mut request = Request::builder().method(method).uri(path);
         if let Some((header, value)) = auth {
-            request = request.header(header, value);
+            request = request.header(
+                header,
+                header::HeaderValue::from_bytes(value.as_bytes()).unwrap(),
+            );
         }
         let body = match body {
             Some(body) => {
@@ -579,12 +582,67 @@ async fn install_guide_requires_login_and_generates_three_commands() {
         .request("GET", path, Some((header::COOKIE, login.cookie())), None)
         .await
         .ok_json(StatusCode::OK);
-    for command in [&guide.macos_command, &guide.linux_command] {
-        assert!(command.contains("https://family.example/install.sh"));
-        assert!(command.contains("--token"));
+    let unix = "curl -fsSL https://family.example/install.sh | bash";
+    assert_eq!(guide.macos_command, unix);
+    assert_eq!(guide.linux_command, unix);
+    assert_eq!(
+        guide.windows_command,
+        "irm https://family.example/install.ps1 | iex"
+    );
+}
+
+#[tokio::test]
+async fn ingest_explains_rejected_credentials() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server
+        .create_member(admin.cookie(), "Disabled Member")
+        .await;
+    server
+        .request(
+            "PATCH",
+            &format!("/api/v1/admin/members/{}", member.member.id),
+            Some((header::COOKIE, admin.cookie())),
+            Some(json!({"enabled": false})),
+        )
+        .await
+        .expect_status(StatusCode::OK);
+
+    let malformed = "missing or malformed Authorization: Bearer <ingest_token> header";
+    let whitespace = "ingest_token contains whitespace; trim spaces or newlines";
+    let cases = [
+        (None, malformed),
+        (Some("Basic synthetic".to_owned()), malformed),
+        (Some("Bearer ".to_owned()), malformed),
+        (Some("Bearer synthetic token".to_owned()), whitespace),
+        (Some("Bearer synthetic\u{a0}token".to_owned()), whitespace),
+        (
+            Some(format!("Bearer {WEB}")),
+            "received a web_token; agy-agent requires an ingest_token",
+        ),
+        (
+            Some(format!("Bearer {}", member.ingest_token)),
+            "member account is disabled",
+        ),
+        (
+            Some("Bearer synthetic-unknown".to_owned()),
+            "invalid or rotated ingest_token",
+        ),
+    ];
+    for endpoint in ["usage", "quota"] {
+        for (authorization, message) in &cases {
+            let reply: Value = server
+                .request(
+                    "POST",
+                    &format!("/api/v1/ingest/{endpoint}"),
+                    authorization
+                        .as_deref()
+                        .map(|header| (header::AUTHORIZATION, header)),
+                    Some(json!({})),
+                )
+                .await
+                .ok_json(StatusCode::UNAUTHORIZED);
+            assert_eq!(reply, json!({"error": message}));
+        }
     }
-    assert!(guide
-        .windows_command
-        .contains("https://family.example/install.ps1"));
-    assert!(guide.windows_command.contains("-Token"));
 }

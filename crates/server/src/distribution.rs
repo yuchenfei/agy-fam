@@ -24,24 +24,40 @@ pub(crate) fn routes() -> Router<App> {
         .route("/dl", get(download_not_found))
         .route("/dl/", get(download_not_found))
         .route("/dl/{*artifact}", get(download))
-        .route(
-            "/install.sh",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8")],
-                    include_str!("install.sh"),
-                )
-            }),
-        )
-        .route(
-            "/install.ps1",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    include_str!("install.ps1"),
-                )
-            }),
-        )
+        .route("/install.sh", get(install_sh))
+        .route("/install.ps1", get(install_ps1))
+}
+
+async fn install_sh(State(app): State<App>) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8")],
+        include_str!("install.sh").replacen("__PUBLIC_URL__", &bash_quote(&app.public_url), 1),
+    )
+}
+
+async fn install_ps1(State(app): State<App>) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        include_str!("install.ps1").replacen(
+            "__PUBLIC_URL__",
+            &powershell_quote(&app.public_url),
+            1,
+        ),
+    )
+}
+
+pub(crate) fn bash_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+pub(crate) fn powershell_quote(value: &str) -> String {
+    format!(
+        "'{}'",
+        value
+            .replace('\'', "''")
+            .replace('‘', "‘‘")
+            .replace('’', "’’")
+    )
 }
 
 async fn download_not_found() -> Response {

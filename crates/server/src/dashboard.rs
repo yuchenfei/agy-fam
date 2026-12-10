@@ -190,29 +190,31 @@ pub(crate) async fn me(
     }).await
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
 pub(crate) async fn install_guide(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<InstallGuideResponse>, Error> {
     let url = app.public_url.clone();
     app.web(&headers, false, move |_, _| {
-        // Ingest tokens cannot be recovered from the database. Prompt for the issued token locally.
-        let unix = |platform| {
-            let script = format!(r#"set -e
-read -r -s -p 'Ingest token: ' token
-printf '\n'
-file=$(mktemp)
-trap 'rm -f "$file"' EXIT
-curl -fsSL -o "$file" -- "$2"
-bash "$file" --server "$1" --token "$token" --os {platform}"#);
-            format!("bash -c {} -- {} {}", shell_quote(&script), shell_quote(&url), shell_quote(&format!("{url}/install.sh")))
+        let installer_url = |script, quote: fn(&str) -> String| {
+            let url = format!("{url}/{script}");
+            if url
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b":/._-%".contains(&byte))
+            {
+                url
+            } else {
+                quote(&url)
+            }
         };
-        let ps_url = url.replace('\'', "''");
-        let windows_command = format!(r#"$server = '{ps_url}'; $token = ([pscredential]::new('token', (Read-Host 'Ingest token' -AsSecureString))).GetNetworkCredential().Password; $file = Join-Path ([System.IO.Path]::GetTempPath()) ('agy-install-' + [guid]::NewGuid().ToString() + '.ps1'); try {{ Invoke-WebRequest -ErrorAction Stop -Uri '{ps_url}/install.ps1' -OutFile $file; & $file -Server $server -Token $token }} finally {{ Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }}"#);
-        Ok(Json(InstallGuideResponse { macos_command: unix("macos"), windows_command, linux_command: unix("linux") }))
-    }).await
+        let shell = installer_url("install.sh", crate::distribution::bash_quote);
+        let powershell = installer_url("install.ps1", crate::distribution::powershell_quote);
+        let unix_command = format!("curl -fsSL {shell} | bash");
+        Ok(Json(InstallGuideResponse {
+            macos_command: unix_command.clone(),
+            windows_command: format!("irm {powershell} | iex"),
+            linux_command: unix_command,
+        }))
+    })
+    .await
 }

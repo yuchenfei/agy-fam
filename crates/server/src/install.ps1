@@ -1,13 +1,19 @@
-# Usage: .\install.ps1 -Server <url> -Token <token> [-Probe] [-NoSchedule]
+# Usage: .\install.ps1 [-Server <url>] [-Token <token>] [-Probe] [-NoSchedule]
 param(
-    [Parameter(Mandatory=$true)][string]$Server,
-    [Parameter(Mandatory=$true)][string]$Token,
+    [string]$Server = __PUBLIC_URL__,
+    [string]$Token,
     [switch]$Probe,
     [switch]$NoSchedule
 )
 
 $ErrorActionPreference = 'Stop'
 $Server = $Server.TrimEnd('/')
+if (-not $PSBoundParameters.ContainsKey('Token')) {
+    $secureToken = Read-Host 'Ingest token' -AsSecureString
+    $Token = ([pscredential]::new('token', $secureToken)).GetNetworkCredential().Password
+}
+$Token = $Token.Trim()
+if (!$Token) { throw 'Ingest token must not be empty. Pass -Token <ingest_token>.' }
 $binDir = Join-Path $env:LOCALAPPDATA 'agy-fam\bin'
 $agent = Join-Path $binDir 'agy-agent.exe'
 New-Item -ItemType Directory -Path $binDir -Force | Out-Null

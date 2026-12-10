@@ -7,8 +7,8 @@ use agent::{
 use chrono::Utc;
 use clap::Args;
 use protocol::{
-    DeviceMeta, IngestQuotaRequest, IngestQuotaResponse, IngestUsageRequest, IngestUsageResponse,
-    OsKind, UsageBucketInput, PROTOCOL_VERSION,
+    DeviceMeta, ErrorResponse, IngestQuotaRequest, IngestQuotaResponse, IngestUsageRequest,
+    IngestUsageResponse, OsKind, UsageBucketInput, PROTOCOL_VERSION,
 };
 use reqwest::{blocking::Client, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -128,13 +128,14 @@ impl App {
     }
 
     pub fn init(&self, options: Init) -> Result<()> {
+        let token = options.token.trim();
+        if token.is_empty() {
+            return Err(Error::Invalid("ingest token must not be empty"));
+        }
         self.create_directory()?;
         let _lock = self.lock()?;
         let previous: Option<Config> = read_optional(&self.dir.join(CONFIG))?;
         let server = server_url(&options.server)?.to_string();
-        if options.token.trim().is_empty() {
-            return Err(Error::Invalid("ingest token must not be empty"));
-        }
         if options
             .hermes_provider
             .iter()
@@ -146,7 +147,7 @@ impl App {
         }
         if previous.as_ref().is_some_and(|old| {
             old.server != server
-                || old.token != options.token
+                || old.token != token
                 || old.bucket_seconds != options.bucket_seconds
         }) {
             return Err(Error::Invalid(
@@ -181,7 +182,7 @@ impl App {
         };
         let config = Config {
             server,
-            token: options.token,
+            token: token.to_owned(),
             device,
             bucket_seconds: options.bucket_seconds,
             hermes_provider: options.hermes_provider,
@@ -507,10 +508,15 @@ impl<'a> Ingest<'a> {
             .post(url)
             .bearer_auth(self.token)
             .json(body)
-            .send()?
-            .error_for_status()?;
-        if !response.status().is_success() {
-            return Err(Error::Invalid("server returned a non-success status"));
+            .send()?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response
+                .json::<ErrorResponse>()
+                .ok()
+                .filter(|body| !body.error.trim().is_empty())
+                .map_or_else(String::new, |body| format!(": {}", body.error));
+            return Err(Error::HttpStatus { status, detail });
         }
         Ok(response.json()?)
     }

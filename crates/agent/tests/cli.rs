@@ -50,7 +50,11 @@ fn request(mut stream: TcpStream, fail: bool) -> serde_json::Value {
     reader.read_exact(&mut body).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let count = json["buckets"].as_array().unwrap().len();
-    let reply = format!(r#"{{"accepted_buckets":{count}}}"#);
+    let reply = if fail {
+        r#"{"error":"try again later"}"#.to_owned()
+    } else {
+        format!(r#"{{"accepted_buckets":{count}}}"#)
+    };
     let status = if fail {
         "503 Service Unavailable"
     } else {
@@ -58,6 +62,41 @@ fn request(mut stream: TcpStream, fail: bool) -> serde_json::Value {
     };
     write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply).unwrap();
     json
+}
+
+#[test]
+fn init_trims_token_before_requesting_and_saving() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let request_thread = thread::spawn(move || {
+        for _ in 0..2 {
+            request(listener.accept().unwrap().0, false);
+        }
+    });
+    for _ in 0..2 {
+        let init = run(
+            &config,
+            home.path(),
+            &[
+                "init",
+                "--server",
+                &server,
+                "--token",
+                " \t synthetic-token \r\n",
+            ],
+        );
+        assert!(
+            init.status.success(),
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+    }
+    request_thread.join().unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_reader(fs::File::open(config.join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved["token"], "synthetic-token");
 }
 
 #[test]
@@ -99,7 +138,13 @@ fn cli_initializes_previews_syncs_and_uninstalls() {
     );
     assert!(String::from_utf8_lossy(&dry_run.stdout).contains("example-model"));
     assert_eq!(fs::read_dir(&config).unwrap().count(), before);
-    assert!(!run(&config, home.path(), &["sync"]).status.success());
+    let failed = run(&config, home.path(), &["sync"]);
+    assert!(!failed.status.success());
+    let error = String::from_utf8(failed.stderr).unwrap();
+    assert!(
+        error.contains("HTTP 503 Service Unavailable: try again later"),
+        "{error}"
+    );
     assert!(run(&config, home.path(), &["sync"]).status.success());
     assert!(run(&config, home.path(), &["sync"]).status.success());
     fs::write(logs.join("transcript.jsonl"), b"\n").unwrap();

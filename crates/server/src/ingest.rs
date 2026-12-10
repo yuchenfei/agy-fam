@@ -16,29 +16,53 @@ use crate::{
 };
 
 fn bearer(headers: &HeaderMap) -> Result<String, Error> {
+    const MALFORMED: Error = Error::IngestUnauthorized(
+        "missing or malformed Authorization: Bearer <ingest_token> header",
+    );
     let value = headers
         .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok());
+        .and_then(|h| std::str::from_utf8(h.as_bytes()).ok());
     let (scheme, token) = value
         .and_then(|value| value.split_once(' '))
-        .ok_or(Error::Unauthorized)?;
-    if !scheme.eq_ignore_ascii_case("bearer")
-        || token.is_empty()
-        || token.contains(char::is_whitespace)
-    {
-        return Err(Error::Unauthorized);
+        .ok_or(MALFORMED)?;
+    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+        return Err(MALFORMED);
+    }
+    if token.contains(char::is_whitespace) {
+        return Err(Error::IngestUnauthorized(
+            "ingest_token contains whitespace; trim spaces or newlines",
+        ));
+    }
+    if !token.is_ascii() {
+        return Err(MALFORMED);
     }
     Ok(token_hash(token))
 }
 
 fn authenticate(conn: &Connection, hash: &str) -> Result<i64, Error> {
-    conn.query_row(
-        "SELECT id FROM members WHERE enabled = 1 AND ingest_token_hash = ?1",
+    let member: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT id, enabled FROM members WHERE ingest_token_hash = ?1",
+            [hash],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, true)) = member {
+        return Ok(id);
+    }
+    let web_token = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM members WHERE web_token_hash = ?1)",
         [hash],
         |row| row.get(0),
-    )
-    .optional()?
-    .ok_or(Error::Unauthorized)
+    )?;
+    let message = if web_token {
+        "received a web_token; agy-agent requires an ingest_token"
+    } else if member.is_some() {
+        "member account is disabled"
+    } else {
+        "invalid or rotated ingest_token"
+    };
+    Err(Error::IngestUnauthorized(message))
 }
 
 fn validate_version(version: u32) -> Result<(), Error> {
