@@ -1,16 +1,29 @@
 use std::{env, path::PathBuf};
 
-use server::{router, BootstrapAdmin, Database};
+use server::{router_with_binaries_dir, BootstrapAdmin, Database};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = env::var_os("DATA_DIR").map(PathBuf::from);
     let path = env::var_os("DATABASE_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("data/agy-fam.db"));
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
+        .unwrap_or_else(|| {
+            data_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("data"))
+                .join("agy-fam.db")
+        });
+    let parent = path.parent();
+    let binaries_dir = env::var_os("BINARIES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            data_dir
+                .as_deref()
+                .or(parent)
+                .unwrap_or_else(|| std::path::Path::new("data"))
+                .join("binaries")
+        });
+    if let Some(parent) = parent.filter(|parent| !parent.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     let addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
@@ -31,6 +44,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     eprintln!("Listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(db, &public_url)).await?;
+    axum::serve(
+        listener,
+        router_with_binaries_dir(db, &public_url, binaries_dir),
+    )
+    .await?;
     Ok(())
 }

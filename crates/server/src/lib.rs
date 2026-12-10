@@ -1,10 +1,14 @@
 mod admin;
 mod dashboard;
 mod db;
+mod distribution;
 mod error;
 mod ingest;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     extract::{rejection::JsonRejection, State},
@@ -31,12 +35,18 @@ type Body<T> = Result<Json<T>, JsonRejection>;
 struct App {
     db: Arc<Mutex<Database>>,
     public_url: Arc<str>,
+    binaries_dir: Arc<Path>,
 }
 
 pub fn router(db: Database, public_url: &str) -> Router {
+    router_with_binaries_dir(db, public_url, PathBuf::from("data/binaries"))
+}
+
+pub fn router_with_binaries_dir(db: Database, public_url: &str, binaries_dir: PathBuf) -> Router {
     let app = App {
         db: Arc::new(Mutex::new(db)),
         public_url: public_url.trim_end_matches('/').into(),
+        binaries_dir: binaries_dir.into(),
     };
     let api = Router::new()
         .route("/auth/login", post(login))
@@ -61,6 +71,7 @@ pub fn router(db: Database, public_url: &str) -> Router {
     Router::new()
         .route("/healthz", get(|| async { Json(json!({"status": "ok"})) }))
         .nest("/api/v1", api)
+        .merge(distribution::routes())
         .fallback(serve_web)
         .with_state(app)
 }

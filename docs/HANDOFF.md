@@ -10,13 +10,17 @@
   - `web/`, `Dockerfile`, `docker-compose.yml`: React + TS + Vite + Tailwind Chinese dashboard bundled into single-container Docker image.
   - Verification: `cd web && npm run build` passes; `RUSTFLAGS=-Dwarnings cargo test --workspace` passes (44 tests); `cargo fmt --all -- --check` passes.
 
-## Open Real-World Verifications (Blocked Until Weekly Quota Resets)
+- **Completed (Phase 2 — Distribution & CI/Release)**:
+  - `crates/server`: Self-hosted `/dl/{artifact}` (5 allowlisted 3-OS agent filenames, JSON 404 on miss/traversal), `/install.sh`, `/install.ps1`, `BINARIES_DIR` config (49 total workspace tests pass).
+  - `.github/workflows/ci.yml` & `.github/workflows/release.yml`: Web + Rust CI, 5-artifact 3-OS native `agy-agent` matrix release with `SHA256SUMS.txt`, and GHCR `linux/amd64` Docker publish.
+  - Verified live on macOS: `agy usage --json` (`command.data.groups`), `disabled: true` on `gemini-5h` when weekly is `0%`, `1970-01-01T00:00:00Z` -> `null`, and end-to-end `server` + `agy-agent` sync against real local `hermes` & `agy` stores.
 
-1. Run `agy usage --json` on the Ubuntu VM to confirm exact JSON wrapper, `0%` depleted payload shape, and whether family members share one quota pool.
+## Open Real-World Verifications
+
+1. Confirm across family members whether `agy usage --json` reflects a single shared quota pool.
 2. Validate Windows WAL copy under live writes and dual JSONL/SQLite output on `agy-gui` (Desktop 2.0 / IDE).
 
-## Next: Phase 2 (Family Rollout)
+## Next: Deployment & Phase 3
 
-- Add `/dl/agy-agent-{os}-{arch}`, `/install.sh`, and `/install.ps1` distribution endpoints to `crates/server`.
-- Add `.github/workflows/release.yml` for native 3-OS (`macos-latest`, `windows-latest`, `ubuntu-latest`) `agy-agent` matrix builds + Docker image publish.
-- Deploy container to Unraid via `docker-compose.yml`, expose through Cloudflare Tunnel, and run `agy-agent init --probe` on the Ubuntu VM.
+- Deploy container to Unraid (`docker-compose.yml`), place 3-OS agent binaries into `/data/binaries`, expose via Cloudflare Tunnel, and run `agy-agent init --probe --schedule` on the Ubuntu VM.
+- Phase 3 (optional): historical trend charts, burn-rate runway forecast, low-quota / stale-probe notifications.
