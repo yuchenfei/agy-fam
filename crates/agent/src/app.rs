@@ -1,7 +1,7 @@
 use agent::{
     quota::{AgyCliQuotaProvider, ExternalFileQuotaProvider, QuotaProvider},
     scheduler,
-    source::{AgyParser, HermesParser, MagpieParser, SourceParser, SourceState},
+    source::{AgyParser, HermesParser, MagpieParser, SourceParser, SourceState, T3CodeParser},
     Error, Result,
 };
 use chrono::Utc;
@@ -84,6 +84,8 @@ pub struct SetConfig {
     #[arg(long)]
     magpie_accounts: Option<String>,
     #[arg(long)]
+    t3_home: Option<std::ffi::OsString>,
+    #[arg(long)]
     device_name: Option<String>,
     #[arg(long)]
     server: Option<String>,
@@ -118,6 +120,8 @@ struct Config {
     magpie_usage: Option<PathBuf>,
     #[serde(default)]
     magpie_accounts: Vec<String>,
+    #[serde(default)]
+    t3_home: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -251,6 +255,7 @@ impl App {
             magpie_usage: previous
                 .as_ref()
                 .and_then(|config| config.magpie_usage.clone()),
+            t3_home: previous.as_ref().and_then(|config| config.t3_home.clone()),
             magpie_accounts: previous.map_or_else(Vec::new, |config| config.magpie_accounts),
             scheduled: options.schedule || was_scheduled,
             quota,
@@ -308,6 +313,11 @@ impl App {
         }
         if let Some(path) = options.magpie_usage {
             config.magpie_usage = (!path.is_empty())
+                .then(|| std::path::absolute(path))
+                .transpose()?;
+        }
+        if let Some(path) = options.t3_home {
+            config.t3_home = (!path.is_empty())
                 .then(|| std::path::absolute(path))
                 .transpose()?;
         }
@@ -586,8 +596,16 @@ impl App {
             config.map_or(&[], |config| config.magpie_accounts.as_slice()),
             state.effective_sync_policy().google_email.as_deref(),
         );
-        let mut sources: Vec<Box<dyn SourceParser>> =
-            vec![Box::new(cli), Box::new(gui), Box::new(magpie)];
+        let t3_home = config
+            .and_then(|config| config.t3_home.clone())
+            .or_else(|| env_path("T3CODE_HOME"))
+            .unwrap_or_else(|| self.home.join(".t3"));
+        let mut sources: Vec<Box<dyn SourceParser>> = vec![
+            Box::new(cli),
+            Box::new(gui),
+            Box::new(magpie),
+            Box::new(T3CodeParser::new(&t3_home)),
+        ];
         // TODO: Add Hermes collection for the agy family pool when its mechanism is known.
         let Some(config) = config.filter(|config| config.hermes_pilot) else {
             return Ok(sources);

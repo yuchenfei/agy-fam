@@ -16,6 +16,7 @@ export function Install({ expired }: { expired: () => void }) {
     ['查看配置', '~/.local/bin/agy-agent config show'],
     ['自定义 Magpie 用量文件路径', '~/.local/bin/agy-agent config set magpie_usage <路径>'],
     ['设置 Magpie 账号白名单', '~/.local/bin/agy-agent config set magpie_accounts <标签>'],
+    ['自定义 T3 Code 数据根目录（可选）', '~/.local/bin/agy-agent config set t3_home <路径>'],
     ['开启额度探针（关闭时改用 false）', '~/.local/bin/agy-agent config set probe true'],
     ['开启管理员 Hermes 独立试点统计', '~/.local/bin/agy-agent config set hermes_pilot true'],
     ['自更新客户端', '~/.local/bin/agy-agent update'],
@@ -30,7 +31,7 @@ export function Install({ expired }: { expired: () => void }) {
     <section className="panel" aria-labelledby="common-commands-title">
       <h2 id="common-commands-title">常用命令与基础用法</h2>
       <p className="muted mt-2">以下命令适用于 macOS 和 Linux，探针安装示例面向 Ubuntu / Linux。查看或修改本机配置无需重新输入 Token。</p>
-      <p className="muted mt-2">默认自动采集原生 <code>agy</code> 和 Magpie（<code>agy-cli</code> / <code>agy-tui</code>）用量。</p>
+      <p className="muted mt-2">默认自动采集原生 <code>agy</code>、Magpie（<code>agy-cli</code> / <code>agy-tui</code>）和 T3 Code 用量。</p>
       <dl className="mt-4 grid gap-3">
         {commonCommands.map(([label, command]) => <div className="grid gap-1" key={command}>
           <dt className="font-semibold">{label}</dt>

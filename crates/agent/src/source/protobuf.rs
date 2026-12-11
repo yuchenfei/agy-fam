@@ -77,29 +77,57 @@ pub(super) fn model(value: Wire<'_>) -> Option<String> {
         Wire::Number(number) => number,
         Wire::Fixed => return None,
     };
-    Some(match number {
-        0 => return None,
-        246 => "MODEL_GOOGLE_GEMINI_2_5_PRO".into(),
-        281 => "MODEL_CLAUDE_4_SONNET".into(),
-        282 => "MODEL_CLAUDE_4_SONNET_THINKING".into(),
-        290 => "MODEL_CLAUDE_4_OPUS".into(),
-        291 => "MODEL_CLAUDE_4_OPUS_THINKING".into(),
-        312 => "MODEL_GOOGLE_GEMINI_2_5_FLASH".into(),
-        313 => "MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING".into(),
-        327 => "MODEL_GOOGLE_GEMINI_FOR_GOOGLE_2_5_PRO".into(),
-        329 => "MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING_TOOLS".into(),
-        330 => "MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE".into(),
-        332 => "MODEL_GOOGLE_GEMINI_2_5_FLASH_IMAGE_PREVIEW".into(),
-        333 => "MODEL_CLAUDE_4_5_SONNET".into(),
-        334 => "MODEL_CLAUDE_4_5_SONNET_THINKING".into(),
-        340 => "MODEL_CLAUDE_4_5_HAIKU".into(),
-        341 => "MODEL_CLAUDE_4_5_HAIKU_THINKING".into(),
-        342 => "MODEL_OPENAI_GPT_OSS_120B_MEDIUM".into(),
-        235 => "MODEL_CHAT_20706".into(),
-        269 => "MODEL_CHAT_23310".into(),
-        1000..100000 => format!("MODEL_PLACEHOLDER_M{}", number - 1000),
-        _ => format!("MODEL_ENUM_{number}"),
-    })
+    Some(
+        match number {
+            0 => return None,
+            235 => "MODEL_CHAT_20706",
+            246 => "gemini-2.5-pro",
+            269 => "MODEL_CHAT_23310",
+            281 | 282 => "claude-sonnet-4",
+            290 | 291 => "claude-opus-4",
+            312 => "gemini-2.5-flash",
+            313 | 329 => "gemini-2.5-flash-thinking",
+            327 => "MODEL_GOOGLE_GEMINI_FOR_GOOGLE_2_5_PRO",
+            330 => "gemini-2.5-flash-lite",
+            332 => "MODEL_GOOGLE_GEMINI_2_5_FLASH_IMAGE_PREVIEW",
+            333 | 334 => "claude-sonnet-4-5",
+            340 | 341 => "claude-haiku-4-5",
+            342 => "gpt-oss-120b-medium",
+            1016 | 1036 | 1037 => "gemini-3.1-pro",
+            1018 | 1047 | 1084 => "gemini-3-flash-preview",
+            1020 => "gemini-3.5-flash-medium",
+            1021 => "gemini-3.1-flash-image",
+            1026 => "claude-opus-4-6",
+            1035 => "claude-sonnet-4-6",
+            1050 => "gemini-3.1-flash-lite",
+            1071 => "gemini-3.6-flash-high",
+            1072 => "gemini-3.6-flash-medium",
+            1073 => "gemini-3.6-flash-low",
+            1132 | 1133 => "gemini-3.5-flash-high",
+            1187 => "gemini-3.5-flash-extra-low",
+            1196 | 1266 => "gemini-3.6-flash",
+            1298 => "gemini-3.7-flash-high",
+            1299 => "gemini-3.7-flash-medium",
+            1300 => "gemini-3.7-flash-low",
+            1301 => "gemini-3.7-flash-tiered",
+            1318 => "gemini-3.8-flash-high",
+            1319 => "gemini-3.8-flash-medium",
+            1320 => "gemini-3.8-flash-low",
+            1322 => "gemini-3.8-flash-tiered",
+            1402 => "claude-opus-5-5",
+            1417..=1419 => "gemini-4-argon",
+            1427 | 1437 => "gemini-4-carbon",
+            1525..=1527 => "gemini-4-hydrogen",
+            1532 | 1533 => "gemini-4-neon",
+            1537 => "gemini-pro-orchestrator-neon",
+            1667 => "gemini-pro-orchestrator",
+            1669 => "gemini-4-hydrogen-orchestrator",
+            1681 => "gemini-pro-orchestrator-argon",
+            1000..100000 => return Some(format!("MODEL_PLACEHOLDER_M{}", number - 1000)),
+            _ => return Some(format!("MODEL_ENUM_{number}")),
+        }
+        .into(),
+    )
 }
 
 #[derive(Default)]
@@ -111,6 +139,7 @@ pub(super) struct Usage {
 
 pub(super) fn usage(bytes: &[u8]) -> Option<Usage> {
     let mut usage = Usage::default();
+    let mut response = 0;
     for (field, value) in fields(bytes)? {
         if field == 1 {
             usage.model = model(value);
@@ -124,14 +153,47 @@ pub(super) fn usage(bytes: &[u8]) -> Option<Usage> {
                     usage.has_thinking = true;
                     &mut usage.counts.thinking
                 }
+                10 => &mut response,
                 _ => continue,
             };
             *count = i64::try_from(value).ok()?;
         }
     }
+    usage.counts.output = usage
+        .counts
+        .output
+        .max(usage.counts.thinking.checked_add(response)?);
+    usage.counts.thinking = usage.counts.thinking.min(usage.counts.output);
     if usage.counts.tokens().into_iter().all(|count| count == 0) {
         return None;
     }
     usage.counts.requests = 1;
     Some(usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_recent_model_ids() {
+        for (id, expected) in [
+            (1026, "claude-opus-4-6"),
+            (1084, "gemini-3-flash-preview"),
+            (1322, "gemini-3.8-flash-tiered"),
+            (1532, "gemini-4-neon"),
+            (1681, "gemini-pro-orchestrator-argon"),
+        ] {
+            assert_eq!(model(Wire::Number(id)).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn output_covers_response_and_thinking_without_counting_either_twice() {
+        for (total, thinking, response, expected) in [(12, 5, 7, 12), (7, 5, 7, 12), (0, 5, 0, 5)] {
+            let usage = usage(&[24, total, 72, thinking, 80, response]).unwrap();
+            assert_eq!(usage.counts.output, expected);
+            assert_eq!(usage.counts.thinking, i64::from(thinking));
+        }
+    }
 }

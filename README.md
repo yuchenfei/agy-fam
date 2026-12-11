@@ -10,7 +10,7 @@
 
 - **共享池限额可视**：展示各模型池（如 Gemini、Claude & GPT）的 5 小时与 7 天（周）剩余额度及重置倒计时。
 - **成员用量归因**：全员可访问 Web 看板，以当前登录者为「我」视角，区分**自己**与**别人**的消耗（支持下钻设备、采集源、模型维度）。
-- **多 Agent 可插拔采集**：家庭共享池支持 `agy-cli` 和 `agy-gui`，可选采集独立的 `hermes-pilot` 用量。采集端覆盖 macOS / Windows / Linux，零运行时依赖，只读本地日志且不上传对话内容。
+- **多 Agent 可插拔采集**：默认采集原生 `agy`、Magpie 和 T3 Code 的用量，可选采集独立的 `hermes-pilot` 用量。采集端覆盖 macOS / Windows / Linux，零运行时依赖，只读本地记录且不上传对话内容。
 - **单容器轻量部署**：服务端与前端一体打包进单个 Docker 容器，直接部署在 Unraid 并通过 Cloudflare Tunnel 暴露。
 
 ---
@@ -102,8 +102,9 @@
   - 每个 Agent 封装为独立解析模块，统一实现「本机路径发现 → 只读增量解析 → Provider 过滤 → 归一化为 `UsageBucket`」；
   - 内置采集源
     - `hermes-pilot`：仅显式启用时采集 Hermes 的 `google-ai-ultra` OAuth 独立试点用量。Hermes 的家庭共享池采集待接入。详见 [Hermes 采集规格](docs/sources/hermes.md)。
-    - `agy`（拆分为 `agy-cli` / `agy-gui`）：只读解析 Antigravity 本地日志与 SQLite；
+    - `agy`（拆分为 `agy-cli` / `agy-gui`）：默认只读解析 Antigravity 本地日志与 SQLite。
     - `magpie` 默认启用，采集 Magpie 的 `agy-cli` / `agy-tui` 流量，按 `google_email` 过滤成员用量。详见 [Magpie 采集规格](docs/sources/magpie.md)。
+    - `t3code` 默认启用，采集 T3 Code 中使用个人 Google OAuth 的 Antigravity 用量。详见 [T3 Code 采集规格](docs/sources/t3code.md)。
   - 后续新增其他工具（如其他 CLI / 代理网关）只需新增一个 `SourceParser` 实现，服务端与数据库无需改动。
 - **三端后台调度**：macOS `launchd` / Linux `systemd --user` timer / Windows 计划任务。
 - **本地只读容错**：按 OS 适配落盘路径；Windows 下对 SQLite/WAL 采用只读临时快照避免文件锁冲突；每次回溯扫描最近活跃窗口确保进行中的会话实时更新。

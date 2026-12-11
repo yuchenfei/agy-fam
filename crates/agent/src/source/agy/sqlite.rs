@@ -1,20 +1,90 @@
 use super::{planner, Step, Steps};
 use crate::{
-    source::protobuf::{self, Wire},
+    source::{
+        entries,
+        protobuf::{self, Wire},
+    },
     wal_copy::{FileStamp, WalSnapshot},
     Result,
 };
 use rusqlite::{types::ValueRef, Connection};
-use std::{collections::BTreeMap, path::Path};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-type SnapshotStamp = (FileStamp, Option<FileStamp>);
+pub(super) type SnapshotStamp = (FileStamp, Option<FileStamp>);
+// Re-decode cached SQLite rows whenever the model or token interpretation changes.
+const DECODE_VERSION: u8 = 1;
 
-pub(super) enum Scan {
+#[derive(Default, Serialize, Deserialize)]
+pub(in crate::source) struct Cursor {
+    sqlite: Steps,
+    sqlite_stamp: Option<SnapshotStamp>,
+    #[serde(default)]
+    sqlite_decode_version: u8,
+}
+
+impl Cursor {
+    pub(in crate::source) fn steps(&self) -> &Steps {
+        &self.sqlite
+    }
+
+    pub(in crate::source) fn update(&mut self, path: &Path, session: &str) -> Result<bool> {
+        update(
+            path,
+            session,
+            &mut self.sqlite,
+            &mut self.sqlite_stamp,
+            &mut self.sqlite_decode_version,
+        )
+    }
+}
+
+pub(super) fn update(
+    path: &Path,
+    session: &str,
+    cached: &mut Steps,
+    cached_stamp: &mut Option<SnapshotStamp>,
+    decode_version: &mut u8,
+) -> Result<bool> {
+    let previous = cached_stamp.filter(|_| *decode_version == DECODE_VERSION);
+    match scan(path, session, previous)? {
+        Scan::Unchanged => Ok(!cached.is_empty()),
+        Scan::Read(stamp, steps) if !steps.is_empty() => {
+            *cached = steps;
+            *cached_stamp = Some(stamp);
+            *decode_version = DECODE_VERSION;
+            Ok(true)
+        }
+        Scan::Read(_, _) => Ok(false),
+    }
+}
+
+pub(in crate::source) fn databases(
+    root: &Path,
+) -> std::io::Result<impl Iterator<Item = (String, PathBuf)>> {
+    Ok(entries(&root.join("conversations"))?
+        .into_iter()
+        .filter_map(|path| {
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+            {
+                return None;
+            }
+            let id = path.file_stem()?.to_str()?.to_ascii_lowercase();
+            Some((id, path))
+        }))
+}
+
+enum Scan {
     Unchanged,
     Read(SnapshotStamp, Steps),
 }
 
-pub(super) fn scan(path: &Path, session: &str, previous: Option<SnapshotStamp>) -> Result<Scan> {
+fn scan(path: &Path, session: &str, previous: Option<SnapshotStamp>) -> Result<Scan> {
     let companion = |suffix: &str| {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);

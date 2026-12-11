@@ -74,7 +74,8 @@ fn prefers_sqlite_and_reads_model_from_generation_metadata() {
     conn.execute("INSERT INTO gen_metadata VALUES (1,?1)", params![generator])
         .unwrap();
     let parser = AgyParser::new("agy-gui", vec![home.path().into()]);
-    let result = parser.scan(&mut SourceState::default(), 300).unwrap();
+    let mut state = SourceState::default();
+    let result = parser.scan(&mut state, 300).unwrap();
     assert_eq!(result.len(), 1);
     let bucket = &result[0];
     assert_eq!(
@@ -89,4 +90,14 @@ fn prefers_sqlite_and_reads_model_from_generation_metadata() {
         ),
         ("model", 300, 4, 2, 9, 3, 1)
     );
+    let mut saved = serde_json::to_value(&state).unwrap();
+    let roots = saved["agy"]["agy-gui"]["roots"].as_object_mut().unwrap();
+    let session = &mut roots.values_mut().next().unwrap()["example-session"];
+    session
+        .as_object_mut()
+        .unwrap()
+        .remove("sqlite_decode_version");
+    session["sqlite"]["1"]["counts"]["output"] = 6.into();
+    let mut state = serde_json::from_value(saved).unwrap();
+    assert_eq!(parser.scan(&mut state, 300).unwrap(), result);
 }

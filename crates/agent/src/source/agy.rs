@@ -1,4 +1,4 @@
-mod sqlite;
+pub(super) mod sqlite;
 
 use super::{entries, log_anchor, validate_width, Buckets, Counts, SourceParser, SourceState};
 use crate::{wal_copy::FileStamp, Result};
@@ -21,12 +21,14 @@ pub(super) struct AgyState {
     roots: BTreeMap<String, BTreeMap<String, Session>>,
 }
 
-type Steps = BTreeMap<i64, Step>;
+pub(super) type Steps = BTreeMap<i64, Step>;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Session {
     sqlite: Steps,
-    sqlite_stamp: Option<(FileStamp, Option<FileStamp>)>,
+    sqlite_stamp: Option<sqlite::SnapshotStamp>,
+    #[serde(default)]
+    sqlite_decode_version: u8,
     transcript: Option<LogCursor>,
     using_sqlite: bool,
 }
@@ -41,11 +43,11 @@ struct LogCursor {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Step {
-    model: String,
-    timestamp: i64,
+pub(super) struct Step {
+    pub(super) model: String,
+    pub(super) timestamp: i64,
     has_thinking: bool,
-    counts: Counts,
+    pub(super) counts: Counts,
 }
 
 impl AgyParser {
@@ -91,16 +93,8 @@ impl SourceParser for AgyParser {
                 .entry(root.to_string_lossy().into_owned())
                 .or_default();
             let mut discovered = BTreeMap::<String, (Option<PathBuf>, Option<PathBuf>)>::new();
-            for entry in entries(&root.join("conversations"))? {
-                if entry
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
-                {
-                    if let Some(id) = entry.file_stem().and_then(|id| id.to_str()) {
-                        let id = id.to_ascii_lowercase();
-                        discovered.entry(id).or_default().0 = Some(entry);
-                    }
-                }
+            for (id, path) in sqlite::databases(&root)? {
+                discovered.entry(id).or_default().0 = Some(path);
             }
             for entry in entries(&root.join("brain"))? {
                 let Some(id) = entry.file_name().and_then(|id| id.to_str()) else {
@@ -115,17 +109,15 @@ impl SourceParser for AgyParser {
                 let session = sessions.entry(id.clone()).or_default();
                 session.using_sqlite = false;
                 if let Some(db) = db {
-                    match sqlite::scan(&db, &id, session.sqlite_stamp) {
-                        Ok(sqlite::Scan::Unchanged) => {
-                            session.using_sqlite = !session.sqlite.is_empty()
-                        }
-                        Ok(sqlite::Scan::Read(stamp, steps)) => {
-                            if !steps.is_empty() {
-                                session.sqlite = steps;
-                                session.using_sqlite = true;
-                                session.sqlite_stamp = Some(stamp);
-                            }
-                        }
+                    let update = sqlite::update(
+                        &db,
+                        &id,
+                        &mut session.sqlite,
+                        &mut session.sqlite_stamp,
+                        &mut session.sqlite_decode_version,
+                    );
+                    match update {
+                        Ok(current) => session.using_sqlite = current,
                         Err(err) => warnings.push(format!("{}: {err}", db.display())),
                     }
                 }

@@ -2,10 +2,12 @@ mod agy;
 mod hermes;
 mod magpie;
 mod protobuf;
+mod t3code;
 
 pub use agy::AgyParser;
 pub use hermes::HermesParser;
 pub use magpie::MagpieParser;
+pub use t3code::T3CodeParser;
 
 use crate::{Error, Result};
 use protocol::{bucket_floor, UsageBucketInput};
@@ -31,6 +33,8 @@ pub struct SourceState {
     agy: BTreeMap<String, agy::AgyState>,
     #[serde(default)]
     magpie: Option<magpie::LogCursor>,
+    #[serde(default)]
+    t3code: t3code::T3CodeState,
     diagnostics: BTreeMap<String, Vec<String>>,
 }
 

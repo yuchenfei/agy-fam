@@ -20,6 +20,7 @@ fn run(config: &Path, home: &Path, args: &[&str]) -> Output {
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove("HERMES_HOME")
         .env_remove("ANTIGRAVITY_GEMINI_DIR")
+        .env_remove("T3CODE_HOME")
         .output()
         .unwrap()
 }
@@ -296,6 +297,170 @@ fn magpie_prefers_configured_path_then_xdg_and_home_defaults() {
     fs::remove_file(home.path().join("custom.jsonl")).unwrap();
     assert!(preview_models().is_empty());
     assert!(!config.join("state.json").exists());
+}
+
+fn t3_profile(home: &Path, profile: &str) -> std::path::PathBuf {
+    home.join("userdata/providers/antigravity")
+        .join(profile)
+        .join("antigravity-acp")
+}
+
+#[test]
+fn sync_collects_t3code_personal_profiles_by_default_without_touching_the_wal() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let worker =
+        thread::spawn(move || [(); 2].map(|()| request(listener.accept().unwrap().0, false)));
+    write_config(&config, &server);
+    let preview = || {
+        let stdout = successful_stdout(run(&config, home.path(), &["sync", "--dry-run"]));
+        serde_json::from_str::<protocol::IngestUsageRequest>(&stdout)
+            .unwrap()
+            .buckets
+    };
+    assert!(preview().is_empty());
+
+    let t3 = home.path().join(".t3");
+    let writer_db = home.path().join("writer.db");
+    let writer = rusqlite::Connection::open(&writer_db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB);
+             PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO steps VALUES(1,15,3,X'0a0308ad024a0b08fc0b1004180748055007');",
+        )
+        .unwrap();
+    for (profile, auth) in [
+        ("personal", Some("oauth-personal")),
+        ("legacy", None),
+        ("api-key", Some("gemini-api-key")),
+        ("business", Some("oauth-business")),
+        ("platform", Some("agent-platform")),
+    ] {
+        let root = t3_profile(&t3, profile);
+        let conversations = root.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        if let Some(auth) = auth {
+            fs::write(
+                root.join("settings.json"),
+                serde_json::json!({"auth": {"type": auth}}).to_string(),
+            )
+            .unwrap();
+        }
+        fs::copy(&writer_db, conversations.join("example.db")).unwrap();
+        fs::copy(
+            home.path().join("writer.db-wal"),
+            conversations.join("example.db-wal"),
+        )
+        .unwrap();
+    }
+    let personal = t3_profile(&t3, "personal").join("conversations");
+    let snapshot = || {
+        let mut files: Vec<_> = fs::read_dir(&personal)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        files.sort();
+        let db_and_wal = ["example.db", "example.db-wal"].map(|name| {
+            let path = personal.join(name);
+            (
+                fs::read(&path).unwrap(),
+                path.metadata().unwrap().modified().unwrap(),
+            )
+        });
+        (files, db_and_wal)
+    };
+    let before = snapshot();
+    assert_eq!(before.0.len(), 2);
+    let buckets = preview();
+    assert_eq!(buckets.len(), 1);
+    let bucket = &buckets[0];
+    assert_eq!(
+        (&*bucket.source, &*bucket.model),
+        ("t3code", "gemini-4-neon")
+    );
+    assert_eq!(
+        (
+            bucket.request_count,
+            bucket.output_tokens,
+            bucket.thinking_tokens
+        ),
+        (2, 24, 10)
+    );
+    for _ in 0..2 {
+        successful_stdout(run(&config, home.path(), &["sync"]));
+    }
+    let [first, second] = worker.join().unwrap();
+    let expected = serde_json::to_value(buckets).unwrap();
+    assert_eq!(first["buckets"], expected);
+    assert_eq!(second["buckets"], serde_json::json!([]));
+    let state = read_state(&config);
+    assert_eq!(state["buckets"], expected);
+    let homes = state["sources"]["t3code"]["homes"].as_object().unwrap();
+    let profiles = homes.values().next().unwrap().as_object().unwrap();
+    assert_eq!(profiles.len(), 2);
+    for profile in ["personal", "legacy"] {
+        assert!(profiles[profile]["example"]["sqlite_stamp"].is_array());
+    }
+    assert_eq!(snapshot(), before);
+
+    fs::write(
+        t3_profile(&t3, "personal").join("settings.json"),
+        r#"{"auth":{"type":"oauth-business"}}"#,
+    )
+    .unwrap();
+    let reclassified = preview();
+    assert_eq!(reclassified.len(), 1);
+    assert_eq!(reclassified[0].request_count, 1);
+}
+
+#[test]
+fn config_set_t3_home_overrides_environment_and_can_be_cleared() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    write_config(&config, "https://example.test/");
+    let fallback = t3_profile(&home.path().join(".t3"), "default");
+    let from_env = home.path().join("environment");
+    let env_profile = t3_profile(&from_env, "environment");
+    let custom = home.path().join("custom t3");
+    let custom_profile = t3_profile(&custom, "custom");
+    for profile in [&fallback, &env_profile, &custom_profile] {
+        fs::create_dir_all(profile).unwrap();
+    }
+    let status = |with_env| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agy-agent"));
+        command
+            .args(["status", "--config-dir"])
+            .arg(&config)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
+        if with_env {
+            command.env("T3CODE_HOME", &from_env);
+        } else {
+            command.env_remove("T3CODE_HOME");
+        }
+        successful_stdout(command.output().unwrap())
+    };
+    assert!(status(false).contains(fallback.to_str().unwrap()));
+    assert!(status(true).contains(env_profile.to_str().unwrap()));
+    for key in ["t3_home", "t3-home", "--t3_home", "--t3-home"] {
+        successful_stdout(run(
+            &config,
+            home.path(),
+            &["config", "set", key, custom.to_str().unwrap()],
+        ));
+        assert_eq!(read_config(&config)["t3_home"], custom.to_str().unwrap());
+        let output = status(true);
+        assert!(output.contains(custom_profile.to_str().unwrap()));
+        assert!(!output.contains(env_profile.to_str().unwrap()));
+        successful_stdout(run(&config, home.path(), &["config", "set", key, ""]));
+        assert!(read_config(&config)["t3_home"].is_null());
+        assert!(status(true).contains(env_profile.to_str().unwrap()));
+    }
 }
 
 #[test]
@@ -809,6 +974,7 @@ esac"#,
             .env("TASK_PRESENT", &self.task_present)
             .env_remove("HERMES_HOME")
             .env_remove("ANTIGRAVITY_GEMINI_DIR")
+            .env_remove("T3CODE_HOME")
             .output()
             .unwrap()
     }
