@@ -111,8 +111,10 @@ pre { padding: 1rem; border-radius: .6rem; background: var(--subtle); font-size:
 .form-error { color: #9c2319; font-weight: 650; }
 .primary { background: var(--accent); border-color: var(--accent); color: white; }
 .primary:hover:not(:disabled) { background: #00534d; }
-.settings-form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-top: 1rem; }
-.settings-form label { flex: 1 1 13rem; }
+.settings-form { display: grid; gap: .75rem; margin-top: 1rem; }
+.settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; }
+.settings-fields p { margin-top: .3rem; }
+.settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .settings-form label, .form-fields label, .token-field label { display: grid; gap: .35rem; font-weight: 650; }
 dialog { margin: auto; width: min(calc(100% - 2rem), 30rem); max-height: calc(100dvh - 2rem); border: 1px solid var(--line); border-radius: .9rem; padding: 1.35rem; color: var(--ink); background: var(--surface); }
 dialog::backdrop { background: rgb(24 46 58 / .58); }

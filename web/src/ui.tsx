@@ -85,7 +85,7 @@ export function TokenResult({ title, webToken, ingestToken, initialDevice = fals
     fields.push(['首次激活链接', link.href], ['激活 Token', webToken])
   }
   if (ingestToken) fields.push([initialDevice ? '初始设备 Token' : '新设备 Token', ingestToken])
-  const command = ingestToken && !initialDevice ? `~/.local/bin/agy-agent config set --token ${ingestToken}` : undefined
+  const command = ingestToken && !initialDevice ? `~/.local/bin/agy-agent config set token ${ingestToken}` : undefined
 
   return <Modal title={title} close={close}>
     <p className="muted">请先复制并妥善保存。关闭后将无法再次查看。</p>

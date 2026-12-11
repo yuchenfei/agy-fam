@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use protocol::OsKind;
+use protocol::{OsKind, DEFAULT_SYNC_INTERVAL_MINUTES};
 use std::{
     fs,
     io::ErrorKind,
@@ -7,10 +7,14 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub const INTERVAL_MINUTES: u32 = 10;
+pub const INTERVAL_MINUTES: u32 = DEFAULT_SYNC_INTERVAL_MINUTES;
 const LABEL: &str = "com.agy-fam.agent";
 
 pub fn launchd(exe: &str, config_dir: &str) -> String {
+    launchd_with_interval(exe, config_dir, INTERVAL_MINUTES)
+}
+
+fn launchd_with_interval(exe: &str, config_dir: &str, interval_minutes: u32) -> String {
     fn xml(value: &str) -> String {
         value
             .replace('&', "&amp;")
@@ -20,10 +24,15 @@ pub fn launchd(exe: &str, config_dir: &str) -> String {
     let args = [exe, "--config-dir", config_dir, "sync"]
         .map(|arg| format!("<string>{}</string>", xml(arg)))
         .join("\n");
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LABEL}</string>\n<key>ProgramArguments</key><array>\n{args}\n</array>\n<key>StartInterval</key><integer>{}</integer>\n</dict></plist>\n", INTERVAL_MINUTES * 60)
+    let interval_seconds = u64::from(interval_minutes) * 60;
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LABEL}</string>\n<key>ProgramArguments</key><array>\n{args}\n</array>\n<key>StartInterval</key><integer>{interval_seconds}</integer>\n</dict></plist>\n")
 }
 
 pub fn systemd(exe: &str, config_dir: &str) -> (String, String) {
+    systemd_with_interval(exe, config_dir, INTERVAL_MINUTES)
+}
+
+fn systemd_with_interval(exe: &str, config_dir: &str, interval_minutes: u32) -> (String, String) {
     fn escape(value: &str) -> String {
         value
             .replace('\\', "\\\\")
@@ -34,11 +43,15 @@ pub fn systemd(exe: &str, config_dir: &str) -> (String, String) {
             .replace('\r', "\\r")
     }
     let service = format!("[Unit]\nDescription=Upload agy-fam metrics\n\n[Service]\nType=oneshot\nExecStart=\"{}\" --config-dir \"{}\" sync\n", escape(exe), escape(config_dir));
-    let timer = format!("[Unit]\nDescription=Sync agy-fam metrics periodically\n\n[Timer]\nOnActiveSec=1min\nOnUnitInactiveSec={INTERVAL_MINUTES}min\nUnit=agy-agent.service\n\n[Install]\nWantedBy=timers.target\n");
+    let timer = format!("[Unit]\nDescription=Sync agy-fam metrics periodically\n\n[Timer]\nOnActiveSec=1min\nOnUnitInactiveSec={interval_minutes}min\nUnit=agy-agent.service\n\n[Install]\nWantedBy=timers.target\n");
     (service, timer)
 }
 
 pub fn schtasks(exe: &str, config_dir: &str) -> Vec<String> {
+    schtasks_with_interval(exe, config_dir, INTERVAL_MINUTES)
+}
+
+fn schtasks_with_interval(exe: &str, config_dir: &str, interval_minutes: u32) -> Vec<String> {
     fn quote(arg: &str) -> String {
         let mut argument = String::from("\"");
         let mut slashes = 0;
@@ -63,7 +76,7 @@ pub fn schtasks(exe: &str, config_dir: &str) -> Vec<String> {
         "/SC",
         "MINUTE",
         "/MO",
-        &INTERVAL_MINUTES.to_string(),
+        &interval_minutes.to_string(),
         "/TN",
         "agy-agent",
         "/TR",
@@ -76,6 +89,16 @@ pub fn schtasks(exe: &str, config_dir: &str) -> Vec<String> {
 }
 
 pub fn install(os: OsKind, home: &Path, exe: &Path, config_dir: &Path) -> Result<()> {
+    install_with_interval(os, home, exe, config_dir, INTERVAL_MINUTES)
+}
+
+pub fn install_with_interval(
+    os: OsKind,
+    home: &Path,
+    exe: &Path,
+    config_dir: &Path,
+    interval_minutes: u32,
+) -> Result<()> {
     let path_text = |path: &Path| {
         path.to_str()
             .map(str::to_owned)
@@ -92,13 +115,16 @@ pub fn install(os: OsKind, home: &Path, exe: &Path, config_dir: &Path) -> Result
                 run("launchctl", &["bootout", &target])?;
             }
             fs::create_dir_all(plist.parent().expect("plist has parent"))?;
-            fs::write(&plist, launchd(&executable, &config))?;
+            fs::write(
+                &plist,
+                launchd_with_interval(&executable, &config, interval_minutes),
+            )?;
             run("launchctl", &["bootstrap", &domain, &path_text(&plist)?])
         }
         OsKind::Linux => {
             let directory = systemd_directory(home);
             fs::create_dir_all(&directory)?;
-            let (service, timer) = systemd(&executable, &config);
+            let (service, timer) = systemd_with_interval(&executable, &config, interval_minutes);
             fs::write(directory.join("agy-agent.service"), service)?;
             fs::write(directory.join("agy-agent.timer"), timer)?;
             run("systemctl", &["--user", "daemon-reload"])?;
@@ -108,7 +134,7 @@ pub fn install(os: OsKind, home: &Path, exe: &Path, config_dir: &Path) -> Result
             )
         }
         OsKind::Windows => {
-            let args = schtasks(&executable, &config);
+            let args = schtasks_with_interval(&executable, &config, interval_minutes);
             run(
                 "schtasks.exe",
                 &args.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -190,5 +216,24 @@ pub fn remove_file(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_custom_interval_for_every_platform() {
+        let plist = launchd_with_interval("agy-agent", "collector", 5);
+        assert!(plist.contains("<key>StartInterval</key><integer>300</integer>"));
+
+        let (_, timer) = systemd_with_interval("agy-agent", "collector", 5);
+        assert!(timer.contains("OnUnitInactiveSec=5min"));
+
+        let args = schtasks_with_interval("agy-agent", "collector", 5);
+        assert!(args
+            .windows(4)
+            .any(|args| args == ["/SC", "MINUTE", "/MO", "5"]));
     }
 }

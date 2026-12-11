@@ -1,6 +1,6 @@
 use agent::{
     quota::{AgyCliQuotaProvider, ExternalFileQuotaProvider, QuotaProvider},
-    scheduler::{self, INTERVAL_MINUTES},
+    scheduler,
     source::{AgyParser, HermesParser, SourceParser, SourceState},
     Error, Result,
 };
@@ -8,7 +8,8 @@ use chrono::Utc;
 use clap::Args;
 use protocol::{
     DeviceMeta, ErrorResponse, IngestQuotaRequest, IngestQuotaResponse, IngestUsageRequest,
-    IngestUsageResponse, OsKind, UsageBucketInput, PROTOCOL_VERSION,
+    IngestUsageResponse, OsKind, SyncPolicy, UsageBucketInput, DEFAULT_SYNC_INTERVAL_MINUTES,
+    MAX_SYNC_INTERVAL_MINUTES, MIN_SYNC_INTERVAL_MINUTES, PROTOCOL_VERSION,
 };
 use reqwest::{
     blocking::{Client, Response},
@@ -127,6 +128,8 @@ struct State {
     last_quota_sync: Option<i64>,
     last_quota_attempt: Option<i64>,
     quota_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync_policy: Option<SyncPolicy>,
 }
 
 pub struct App {
@@ -243,7 +246,11 @@ impl App {
         http.usage(&config.device, Vec::new())?;
         save(&self.dir.join(CONFIG), &config)?;
         if options.schedule {
-            scheduler::install(self.os, &self.home, &env::current_exe()?, &self.dir)?;
+            self.install_schedule(
+                self.load_state()?
+                    .effective_sync_policy()
+                    .usage_interval_minutes,
+            )?;
         }
         println!("Registered device {}", config.device.device_id);
         Ok(())
@@ -285,7 +292,11 @@ impl App {
         }
         if let Some(scheduled) = options.schedule.filter(|value| *value != config.scheduled) {
             if scheduled {
-                scheduler::install(self.os, &self.home, &env::current_exe()?, &self.dir)?;
+                self.install_schedule(
+                    self.load_state()?
+                        .effective_sync_policy()
+                        .usage_interval_minutes,
+                )?;
             } else {
                 scheduler::uninstall(self.os, &self.home)?;
             }
@@ -304,12 +315,45 @@ impl App {
         read_optional(&self.dir.join(CONFIG))?.ok_or(Error::Invalid("run agy-agent init first"))
     }
 
+    fn load_state(&self) -> Result<State> {
+        Ok(read_optional(&self.dir.join(STATE))?.unwrap_or_default())
+    }
+
+    fn install_schedule(&self, interval_minutes: u32) -> Result<()> {
+        scheduler::install_with_interval(
+            self.os,
+            &self.home,
+            &env::current_exe()?,
+            &self.dir,
+            interval_minutes,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn launchd_sync_worker(&self) -> Result<Option<std::process::ExitStatus>> {
+        use std::{os::unix::process::CommandExt, process::Command};
+
+        const WORKER: &str = "AGY_AGENT_LAUNCHD_SYNC_WORKER";
+        if env::var_os(WORKER).is_some() || !self.load_config()?.scheduled {
+            return Ok(None);
+        }
+        // bootout terminates the launchd job and its process group. A worker in
+        // its own group can finish bootstrap and persist the policy afterward.
+        let status = Command::new(env::current_exe()?)
+            .arg("--config-dir")
+            .arg(&self.dir)
+            .arg("sync")
+            .env(WORKER, "1")
+            .process_group(0)
+            .status()?;
+        Ok(Some(status))
+    }
+
     pub fn sync(&self, dry_run: bool) -> Result<()> {
         let _lock = if dry_run { None } else { Some(self.lock()?) };
-        let mut config: Config = read_optional(&self.dir.join(CONFIG))?
-            .ok_or(Error::Invalid("run agy-agent init first"))?;
+        let mut config = self.load_config()?;
         config.device.agent_version = env!("CARGO_PKG_VERSION").into();
-        let mut state: State = read_optional(&self.dir.join(STATE))?.unwrap_or_default();
+        let mut state = self.load_state()?;
         let mut buckets = Vec::new();
         for source in self.sources(Some(&config))? {
             buckets.extend(source.scan(&mut state.sources, config.bucket_seconds)?);
@@ -341,14 +385,23 @@ impl App {
         }
         save(&state_path, &state)?;
         let http = Ingest::new(&config)?;
-        // Keep larger historical imports within the ingest server's JSON body limit.
-        if request.buckets.is_empty() {
-            http.usage(&config.device, Vec::new())?;
-        } else {
-            for batch in request.buckets.chunks(500) {
-                http.usage(&config.device, batch.to_vec())?;
+        // Send an empty heartbeat or upload historical usage within the server's body limit.
+        let batches = request
+            .buckets
+            .chunks(500)
+            .chain(request.buckets.is_empty().then_some(&[][..]));
+        let mut sync_policy = None;
+        for batch in batches {
+            sync_policy = http.usage(&config.device, batch.to_vec())?.or(sync_policy);
+        }
+        state.pending.retain(|bucket| !can_upload(bucket));
+        if let Some(policy) = sync_policy.map(clamp_sync_policy) {
+            let interval = policy.usage_interval_minutes;
+            if config.scheduled && interval != state.effective_sync_policy().usage_interval_minutes
+            {
+                self.install_schedule(interval)?;
             }
-            state.pending.retain(|bucket| !can_upload(bucket));
+            state.sync_policy = Some(policy);
         }
         state.last_usage_sync = Some(Utc::now().timestamp());
         save(&state_path, &state)?;
@@ -361,7 +414,7 @@ impl App {
 
     pub fn status(&self) -> Result<()> {
         let config: Option<Config> = read_optional(&self.dir.join(CONFIG))?;
-        let state: State = read_optional(&self.dir.join(STATE))?.unwrap_or_default();
+        let state = self.load_state()?;
         if let Some(config) = &config {
             println!(
                 "Device {} (scheduled: {})",
@@ -392,6 +445,9 @@ impl App {
                 }
             }
         }
+        let policy = state.effective_sync_policy();
+        println!("usage_interval_minutes: {}", policy.usage_interval_minutes);
+        println!("quota_interval_minutes: {}", policy.quota_interval_minutes);
         println!("Last usage sync: {}", display_time(state.last_usage_sync));
         println!("Last quota sync: {}", display_time(state.last_quota_sync));
         println!("Pending usage buckets: {}", state.pending.len());
@@ -529,6 +585,13 @@ impl Config {
 }
 
 impl State {
+    fn effective_sync_policy(&self) -> SyncPolicy {
+        self.sync_policy.unwrap_or(SyncPolicy {
+            usage_interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
+            quota_interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
+        })
+    }
+
     fn queue(&mut self, current: Vec<UsageBucketInput>) {
         // Older collectors used `hermes` for OAuth usage. Drop queued writes with that label.
         self.pending.retain(|bucket| bucket.source != "hermes");
@@ -574,6 +637,15 @@ fn bucket_key(bucket: &UsageBucketInput) -> (String, String, i64) {
     )
 }
 
+fn clamp_sync_policy(policy: SyncPolicy) -> SyncPolicy {
+    let clamp = |minutes: u32| minutes.clamp(MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES);
+    let usage_interval_minutes = clamp(policy.usage_interval_minutes);
+    SyncPolicy {
+        usage_interval_minutes,
+        quota_interval_minutes: clamp(policy.quota_interval_minutes).max(usage_interval_minutes),
+    }
+}
+
 fn sync_quota(
     path: &Path,
     state: &mut State,
@@ -582,10 +654,11 @@ fn sync_quota(
     quota: &QuotaConfig,
 ) -> Result<()> {
     let now = Utc::now().timestamp();
+    let cooldown = i64::from(state.effective_sync_policy().quota_interval_minutes) * 60;
     if state.pending_quota.is_none()
         && state
             .last_quota_attempt
-            .is_none_or(|attempt| now.saturating_sub(attempt) >= i64::from(INTERVAL_MINUTES) * 60)
+            .is_none_or(|attempt| now.saturating_sub(attempt) >= cooldown)
     {
         state.last_quota_attempt = Some(now);
         let provider: Box<dyn QuotaProvider> = match quota {
@@ -649,7 +722,11 @@ impl<'a> Ingest<'a> {
         })
     }
 
-    fn usage(&self, device: &DeviceMeta, buckets: Vec<UsageBucketInput>) -> Result<()> {
+    fn usage(
+        &self,
+        device: &DeviceMeta,
+        buckets: Vec<UsageBucketInput>,
+    ) -> Result<Option<SyncPolicy>> {
         let request = usage_request(device, buckets);
         request.validate()?;
         let reply: IngestUsageResponse = self.post(USAGE_ENDPOINT, &request)?;
@@ -658,7 +735,7 @@ impl<'a> Ingest<'a> {
                 "server did not acknowledge all usage buckets",
             ));
         }
-        Ok(())
+        Ok(reply.sync_policy)
     }
 
     fn quota(&self, request: &IngestQuotaRequest) -> Result<()> {

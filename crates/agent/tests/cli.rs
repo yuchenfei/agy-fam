@@ -22,14 +22,23 @@ fn run(config: &Path, home: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn request(mut stream: TcpStream, fail: bool) -> serde_json::Value {
+fn request(stream: TcpStream, fail: bool) -> serde_json::Value {
+    ingest_request(stream, "usage", fail, None)
+}
+
+fn ingest_request(
+    mut stream: TcpStream,
+    endpoint: &str,
+    fail: bool,
+    policy: Option<(u32, u32)>,
+) -> serde_json::Value {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
-    assert!(line.starts_with("POST /api/v1/ingest/usage "), "{line}");
+    assert_eq!(line, format!("POST /api/v1/ingest/{endpoint} HTTP/1.1\r\n"));
     let mut length = 0;
     let mut authorized = false;
     loop {
@@ -49,12 +58,19 @@ fn request(mut stream: TcpStream, fail: bool) -> serde_json::Value {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let count = json["buckets"].as_array().unwrap().len();
+    let count = |key: &str| json[key].as_array().unwrap().len();
     let reply = if fail {
-        r#"{"error":"try again later"}"#.to_owned()
+        serde_json::json!({"error": "try again later"})
+    } else if endpoint == "quota" {
+        serde_json::json!({"accepted_pools": count("pools")})
     } else {
-        format!(r#"{{"accepted_buckets":{count}}}"#)
-    };
+        let mut reply = serde_json::json!({"accepted_buckets": count("buckets")});
+        if let Some((usage, quota)) = policy {
+            reply["sync_policy"] = sync_policy(usage, quota);
+        }
+        reply
+    }
+    .to_string();
     let status = if fail {
         "503 Service Unavailable"
     } else {
@@ -62,6 +78,103 @@ fn request(mut stream: TcpStream, fail: bool) -> serde_json::Value {
     };
     write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply).unwrap();
     json
+}
+
+fn sync_policy(usage: u32, quota: u32) -> serde_json::Value {
+    serde_json::json!({
+        "usage_interval_minutes": usage,
+        "quota_interval_minutes": quota,
+    })
+}
+
+fn policy_server(
+    responses: Vec<(&'static str, Option<(u32, u32)>)>,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        for (endpoint, policy) in responses {
+            ingest_request(listener.accept().unwrap().0, endpoint, false, policy);
+        }
+    });
+    (server, worker)
+}
+
+fn read_state(config: &Path) -> serde_json::Value {
+    serde_json::from_reader(fs::File::open(config.join("state.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn sync_persists_policy_and_uses_the_new_quota_cooldown() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let (server, worker) = policy_server(vec![
+        ("usage", None),
+        ("usage", Some((5, 15))),
+        ("usage", None),
+        ("quota", None),
+    ]);
+    write_config(&config, &server);
+    successful_stdout(run(&config, home.path(), &["sync"]));
+    let state_path = config.join("state.json");
+    let mut state = read_state(&config);
+    let now = chrono::Utc::now();
+    let last_attempt = now.timestamp() - 12 * 60;
+    state["last_quota_attempt"] = last_attempt.into();
+    fs::write(&state_path, state.to_string()).unwrap();
+    let status = successful_stdout(run(&config, home.path(), &["status"]));
+    assert!(status.contains("usage_interval_minutes: 10"));
+    assert!(status.contains("quota_interval_minutes: 10"));
+
+    let quota = home.path().join("quota.json");
+    successful_stdout(run(
+        &config,
+        home.path(),
+        &["config", "set", "--external-quota", quota.to_str().unwrap()],
+    ));
+    // The file does not exist yet, so an early probe would fail the sync.
+    successful_stdout(run(&config, home.path(), &["sync"]));
+    let mut state = read_state(&config);
+    assert_eq!(state["last_quota_attempt"], last_attempt);
+    assert_eq!(state["sync_policy"], sync_policy(5, 15));
+    let status = successful_stdout(run(&config, home.path(), &["status"]));
+    assert!(status.contains("usage_interval_minutes: 5"));
+    assert!(status.contains("quota_interval_minutes: 15"));
+
+    let elapsed_attempt = now.timestamp() - 15 * 60;
+    state["last_quota_attempt"] = elapsed_attempt.into();
+    fs::write(&state_path, state.to_string()).unwrap();
+    fs::write(
+        quota,
+        serde_json::json!({
+            "updatedAt": now.to_rfc3339(),
+            "buckets": {"gemini_5h": {"remainingPct": 75}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    successful_stdout(run(&config, home.path(), &["sync"]));
+    let state = read_state(&config);
+    assert_eq!(state["sync_policy"], sync_policy(5, 15));
+    assert!(state["last_quota_attempt"].as_i64().unwrap() > elapsed_attempt);
+    assert_eq!(state["last_quota_sync"], now.timestamp());
+    worker.join().unwrap();
+}
+
+#[test]
+fn sync_clamps_server_policy_before_persisting_it() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let (server, worker) = policy_server(vec![
+        ("usage", Some((0, u32::MAX))),
+        ("usage", Some((u32::MAX, 0))),
+    ]);
+    write_config(&config, &server);
+    for expected in [sync_policy(3, 60), sync_policy(60, 60)] {
+        successful_stdout(run(&config, home.path(), &["sync"]));
+        assert_eq!(read_state(&config)["sync_policy"], expected);
+    }
+    worker.join().unwrap();
 }
 
 fn sync_hermes(args: &[&str]) -> (serde_json::Value, String) {
@@ -169,6 +282,92 @@ fn config_show_redacts_the_token() {
 
 fn read_config(config: &Path) -> serde_json::Value {
     serde_json::from_reader(fs::File::open(config.join("config.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn config_set_accepts_positional_keys_and_mixed_syntax() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    write_config(&config, "https://example.test/");
+    let set = |args: &[&str]| {
+        let mut command = vec!["config", "set"];
+        command.extend_from_slice(args);
+        successful_stdout(run(&config, home.path(), &command));
+        read_config(&config)
+    };
+    assert_eq!(set(&["probe", "true"])["device"]["is_quota_probe"], true);
+    assert_eq!(set(&["hermes_pilot=true"])["hermes_pilot"], true);
+    let saved = set(&["probe", "false", "hermes_pilot", "false"]);
+    assert_eq!(saved["device"]["is_quota_probe"], false);
+    assert_eq!(saved["hermes_pilot"], false);
+    let saved = set(&["probe=true", "hermes-pilot=true", "--device_name", "probe"]);
+    assert_eq!(saved["device"]["is_quota_probe"], true);
+    assert_eq!(saved["hermes_pilot"], true);
+    assert_eq!(saved["device"]["device_name"], "probe");
+    let saved = set(&[
+        "external_quota",
+        home.path().join("quota.json").to_str().unwrap(),
+        "quota-max-age=900",
+        "hermes_provider",
+        "one,two",
+        "device-name=Example=one",
+        "server=https://new.example.test/base",
+        "token=synthetic=token",
+        "bucket_seconds=900",
+        "schedule=false",
+    ]);
+    assert_eq!(saved["quota"]["External"]["max_age"], 900);
+    assert_eq!(saved["hermes_provider"], serde_json::json!(["one", "two"]));
+    assert_eq!(saved["device"]["device_name"], "Example=one");
+    assert_eq!(saved["server"], "https://new.example.test/base/");
+    assert_eq!(saved["token"], "synthetic=token");
+    assert_eq!(saved["bucket_seconds"], 900);
+    assert_eq!(saved["scheduled"], false);
+    let saved = set(&["device-name", "-", "probe=false"]);
+    assert_eq!(saved["device"]["device_name"], "-");
+    assert_eq!(saved["device"]["is_quota_probe"], false);
+    let custom = home.path().join("custom agy");
+    assert_eq!(
+        set(&["agy_command", custom.to_str().unwrap()])["quota"]["Agy"],
+        custom.to_str().unwrap()
+    );
+}
+
+#[test]
+fn config_set_reports_invalid_positional_edits_without_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let original = write_config(&config, "https://example.test/");
+    for (args, fragments) in [
+        (
+            &["probe", "true", "unknown_key=1"][..],
+            ["unexpected argument", "unknown"],
+        ),
+        (
+            &["hermes_pilot"][..],
+            ["a value is required", "hermes-pilot"],
+        ),
+        (&["probe=maybe"][..], ["invalid value", "true, false"]),
+        (&["help"][..], ["unexpected argument", "help"]),
+        (
+            &["config_dir=elsewhere", "probe=true"][..],
+            ["unexpected argument", "config_dir"],
+        ),
+        (
+            &["bucket-seconds", "600"][..],
+            ["invalid value", "300, 900"],
+        ),
+    ] {
+        let mut command = vec!["config", "set"];
+        command.extend_from_slice(args);
+        let output = run(&config, home.path(), &command);
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        for fragment in fragments {
+            assert!(error.contains(fragment), "{error}");
+        }
+        assert_eq!(read_config(&config), original);
+    }
 }
 
 #[test]
@@ -301,57 +500,169 @@ fn config_set_rejects_empty_edits_and_tokens() {
 }
 
 #[cfg(unix)]
-#[test]
-fn config_set_schedule_registers_and_removes_the_platform_task() {
-    use std::os::unix::fs::PermissionsExt;
+struct TestScheduler<'a> {
+    home: &'a Path,
+    bin: std::path::PathBuf,
+    calls: std::path::PathBuf,
+    task_present: std::path::PathBuf,
+    definition: std::path::PathBuf,
+}
 
-    let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("collector");
-    let original = write_config(&config, "https://example.test/");
-    let bin = home.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    let fake_command = |name: &str, body: &str| {
-        let path = bin.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    let expected_calls = if cfg!(target_os = "macos") {
-        fake_command("id", "printf '1234\\n'");
-        fake_command(
-            "launchctl",
-            r#"printf '%s\n' "$1" >> "$CALL_LOG"
+#[cfg(unix)]
+impl<'a> TestScheduler<'a> {
+    fn new(home: &'a Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = home.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let fake_command = |name: &str, body: &str| {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let definition = if cfg!(target_os = "macos") {
+            fake_command("id", "printf '1234\\n'");
+            fake_command(
+                "launchctl",
+                r#"printf '%s\n' "$1" >> "$CALL_LOG"
 case $1 in
     print) [ -e "$TASK_PRESENT" ] ;;
     bootstrap) : > "$TASK_PRESENT" ;;
-    bootout) /bin/rm "$TASK_PRESENT" ;;
+    bootout)
+        if [ -n "$TEST_JOB_PGID" ]; then
+            pgid=$(/bin/ps -p "$PPID" -o pgid=)
+            [ "$((pgid))" != "$TEST_JOB_PGID" ] || exit 1
+        fi
+        /bin/rm "$TASK_PRESENT" ;;
     *) exit 1 ;;
 esac"#,
+            );
+            home.join("Library/LaunchAgents/com.agy-fam.agent.plist")
+        } else {
+            fake_command("systemctl", r#"printf '%s\n' "$*" >> "$CALL_LOG""#);
+            home.join("systemd/user/agy-agent.timer")
+        };
+        Self {
+            home,
+            bin,
+            calls: home.join("calls"),
+            task_present: home.join("active-schedule"),
+            definition,
+        }
+    }
+
+    fn run(&self, config: &Path, args: &[&str]) -> Output {
+        use std::os::unix::process::CommandExt;
+
+        let exe = env!("CARGO_BIN_EXE_agy-agent");
+        let mut command = if cfg!(target_os = "macos") && args == ["sync"] {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "export TEST_JOB_PGID=$$; exec \"$@\"", "sh", exe])
+                .process_group(0);
+            command
+        } else {
+            Command::new(exe)
+        };
+        command
+            .args(args)
+            .arg("--config-dir")
+            .arg(config)
+            .env("HOME", self.home)
+            .env("XDG_CONFIG_HOME", self.home)
+            .env("PATH", &self.bin)
+            .env("CALL_LOG", &self.calls)
+            .env("TASK_PRESENT", &self.task_present)
+            .env_remove("HERMES_HOME")
+            .env_remove("ANTIGRAVITY_GEMINI_DIR")
+            .output()
+            .unwrap()
+    }
+
+    fn assert_interval(&self, minutes: u32) {
+        let definition = fs::read_to_string(&self.definition).unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            format!(
+                "<key>StartInterval</key><integer>{}</integer>",
+                minutes * 60
+            )
+        } else {
+            format!("OnUnitInactiveSec={minutes}min")
+        };
+        assert!(definition.contains(&expected), "{definition}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_updates_the_platform_task_only_when_usage_interval_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let scheduler = TestScheduler::new(home.path());
+    let (server, worker) = policy_server(vec![
+        ("usage", Some((5, 15))),
+        ("usage", Some((5, 15))),
+        ("usage", Some((5, 20))),
+        ("usage", Some((7, 20))),
+    ]);
+    write_config(&config, &server);
+    successful_stdout(scheduler.run(&config, &["config", "set", "schedule=true"]));
+    scheduler.assert_interval(10);
+    let initial_calls = fs::read(&scheduler.calls).unwrap();
+
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    assert_eq!(read_state(&config)["sync_policy"], sync_policy(5, 15));
+    scheduler.assert_interval(5);
+    let updated_calls = fs::read(&scheduler.calls).unwrap();
+    assert!(updated_calls.len() > initial_calls.len());
+    let definition = fs::metadata(&scheduler.definition)
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    for quota in [15, 20] {
+        successful_stdout(scheduler.run(&config, &["sync"]));
+        assert_eq!(read_state(&config)["sync_policy"], sync_policy(5, quota));
+        assert_eq!(fs::read(&scheduler.calls).unwrap(), updated_calls);
+        assert_eq!(
+            fs::metadata(&scheduler.definition)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            definition
         );
+    }
+
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    scheduler.assert_interval(7);
+    assert_eq!(read_state(&config)["sync_policy"], sync_policy(7, 20));
+    assert!(fs::read(&scheduler.calls).unwrap().len() > updated_calls.len());
+    successful_stdout(scheduler.run(&config, &["config", "set", "schedule=false"]));
+    successful_stdout(scheduler.run(&config, &["config", "set", "schedule=true"]));
+    scheduler.assert_interval(7);
+    worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn config_set_schedule_registers_and_removes_the_platform_task() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let original = write_config(&config, "https://example.test/");
+    let scheduler = TestScheduler::new(home.path());
+    let expected_calls = if cfg!(target_os = "macos") {
         "print\nbootstrap\nprint\nbootout\n"
     } else {
-        fake_command("systemctl", r#"printf '%s\n' "$*" >> "$CALL_LOG""#);
         "--user daemon-reload\n--user enable --now agy-agent.timer\n--user disable --now agy-agent.timer\n--user daemon-reload\n"
     };
-    let log = home.path().join("calls");
     for (value, scheduled) in [("true", true), ("true", true), ("false", false)] {
-        successful_stdout(
-            Command::new(env!("CARGO_BIN_EXE_agy-agent"))
-                .args(["config", "set", "--schedule", value, "--config-dir"])
-                .arg(&config)
-                .env("HOME", home.path())
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("PATH", &bin)
-                .env("CALL_LOG", &log)
-                .env("TASK_PRESENT", home.path().join("active-schedule"))
-                .output()
-                .unwrap(),
-        );
+        successful_stdout(scheduler.run(&config, &["config", "set", "--schedule", value]));
         let saved = read_config(&config);
         assert_eq!(saved["scheduled"], scheduled);
         assert_eq!(saved["device"], original["device"]);
         assert_eq!(saved["token"], original["token"]);
     }
-    assert_eq!(fs::read_to_string(log).unwrap(), expected_calls);
+    assert_eq!(fs::read_to_string(scheduler.calls).unwrap(), expected_calls);
 }
 
 fn update_server(

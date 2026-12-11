@@ -35,6 +35,31 @@ test('a configured-account response is distinguishable from a bad password', asy
   await assert.rejects(api.login({ token: 'test-activation' }), { name: 'Error', status: 401, message: '账号已配置，请使用用户名和密码登录' })
 })
 
+const settingsUpdate = {
+  visibility_mode: 'anonymous_others',
+  usage_interval_minutes: 3,
+  quota_interval_minutes: 60,
+  probe_stale_cycles: 10,
+}
+const settingsView = { ...settingsUpdate, probe_stale_minutes: 600 }
+
+test('global settings PATCH sends editable fields and receives the computed timeout', async (t) => {
+  expectRequest(t, 'PATCH', '/admin/settings', settingsUpdate, Response.json(settingsView))
+  assert.deepEqual(await api.saveSettings(settingsUpdate), settingsView)
+})
+
+for (const [detail, message] of [
+  ['usage_interval_minutes must be between 3 and 60', '用量同步周期须为 3–60 分钟'],
+  ['quota_interval_minutes must be between 3 and 60', '额度探针周期须为 3–60 分钟'],
+  ['quota_interval_minutes must be at least usage_interval_minutes', '额度探针周期不能短于用量同步周期'],
+  ['probe_stale_cycles must be between 2 and 10', '探针离线判定轮数须为 2–10 轮'],
+]) {
+  test(`global settings shows a Chinese validation message for ${detail}`, async (t) => {
+    expectRequest(t, 'PATCH', '/admin/settings', settingsUpdate, Response.json({ error: detail }, { status: 400 }))
+    await assert.rejects(api.saveSettings(settingsUpdate), { status: 400, message, detail })
+  })
+}
+
 test('rate limiting displays the delay from Retry-After', async (t) => {
   expectRequest(t, 'POST', '/auth/login', { username: 'member', password: 'test-password' }, Response.json(
     { error: 'too many failed login attempts' }, { status: 429, headers: { 'Retry-After': '42' } },

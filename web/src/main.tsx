@@ -28,8 +28,8 @@ function Install({ expired }: { expired: () => void }) {
     ['查看客户端状态', '~/.local/bin/agy-agent status'],
     ['手动同步', '~/.local/bin/agy-agent sync'],
     ['查看配置', '~/.local/bin/agy-agent config show'],
-    ['开启额度探针（关闭时改用 false）', '~/.local/bin/agy-agent config set --probe true'],
-    ['开启管理员 Hermes 独立试点统计', '~/.local/bin/agy-agent config set --hermes-pilot true'],
+    ['开启额度探针（关闭时改用 false）', '~/.local/bin/agy-agent config set probe true'],
+    ['开启管理员 Hermes 独立试点统计', '~/.local/bin/agy-agent config set hermes_pilot true'],
     ['自更新客户端', '~/.local/bin/agy-agent update'],
     ['卸载清理', '~/.local/bin/agy-agent uninstall'],
   ]

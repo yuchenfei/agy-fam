@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, type AdminMember, type Member, type Role, type Settings, type Visibility } from './api'
+import { api, type AdminMember, type Member, type Role, type SettingsView, type Visibility } from './api'
 import { DeviceList } from './devices'
 import { useFormAction } from './forms'
 import { LoadState, Modal, roleLabel, Table, TokenResult, useResource } from './ui'
@@ -55,33 +55,81 @@ function MemberAction({ action, close, updated, showResult, expired, viewerId }:
   </Modal>
 }
 
+const intervalMin = 3
+const intervalMax = 60
+const cyclesMin = 2
+const cyclesMax = 10
+
+function GlobalSettingsForm({ current, onSaved, expired }: {
+  current: SettingsView; onSaved: (settings: SettingsView) => void; expired: () => void
+}) {
+  const [usage, setUsage] = useState(String(current.usage_interval_minutes))
+  const [quota, setQuota] = useState(String(current.quota_interval_minutes))
+  const [cycles, setCycles] = useState(String(current.probe_stale_cycles))
+  const { submit, busy, feedback } = useFormAction(expired)
+  const usageMinutes = Number(usage)
+  const quotaMinutes = Number(quota)
+  const staleCycles = Number(cycles)
+  const quotaMin = Number.isInteger(usageMinutes) && usageMinutes <= intervalMax
+    ? Math.max(intervalMin, usageMinutes) : intervalMin
+  const canPreview = Number.isInteger(quotaMinutes) && quotaMinutes >= intervalMin && quotaMinutes <= intervalMax
+    && Number.isInteger(staleCycles) && staleCycles >= cyclesMin && staleCycles <= cyclesMax
+
+  return <form className="settings-form" onSubmit={submit(async (fields) => {
+    const updated = await api.saveSettings({
+      visibility_mode: fields.get('visibility_mode') as Visibility,
+      usage_interval_minutes: usageMinutes,
+      quota_interval_minutes: quotaMinutes,
+      probe_stale_cycles: staleCycles,
+    })
+    onSaved(updated)
+  }, '已保存看板设置')}>
+    <fieldset className="settings-fields" disabled={busy} aria-label="看板设置">
+      <label>成员用量可见度<select name="visibility_mode" defaultValue={current.visibility_mode}>
+        <option value="transparent">透明</option><option value="anonymous_others">匿名他人</option>
+      </select></label>
+      <label>用量同步周期（分钟）
+        <input type="number" name="usage_interval_minutes" min={intervalMin} max={intervalMax} step={1}
+          value={usage} onChange={(event) => setUsage(event.currentTarget.value)} required />
+      </label>
+      <div>
+        <label>额度探针周期（分钟）
+          <input type="number" name="quota_interval_minutes" min={quotaMin} max={intervalMax} step={1}
+            value={quota} onChange={(event) => setQuota(event.currentTarget.value)} aria-describedby="quota-interval-hint" required />
+        </label>
+        <p id="quota-interval-hint" className="muted">须大于或等于用量同步周期</p>
+      </div>
+      <div>
+        <label>探针离线判定轮数
+          <input type="number" name="probe_stale_cycles" min={cyclesMin} max={cyclesMax} step={1}
+            value={cycles} onChange={(event) => setCycles(event.currentTarget.value)} aria-describedby="probe-stale-hint" required />
+        </label>
+        <p id="probe-stale-hint" className="muted" aria-live="polite">
+          {canPreview ? `当前约 ${quotaMinutes * staleCycles} 分钟无上报判定为离线` : '请输入有效的额度探针周期和离线判定轮数'}
+        </p>
+      </div>
+    </fieldset>
+    <div className="settings-actions">
+      <button type="submit" className="primary" disabled={busy}>{busy ? '正在保存…' : '保存设置'}</button>
+      {feedback}
+    </div>
+  </form>
+}
+
 function GlobalSettings({ members, expired, thresholdChanged }: {
   members: AdminMember[]; expired: () => void; thresholdChanged: (minutes: number) => void
 }) {
   const settings = useResource(api.settings, expired)
   const devices = useResource(api.adminDevices, expired)
-  const [saved, setSaved] = useState<Settings>()
-  const { submit, busy, feedback } = useFormAction(expired)
+  const [saved, setSaved] = useState<SettingsView>()
   const current = saved ?? settings.data
 
   return <section className="panel settings-panel" aria-labelledby="global-settings-title">
     <h2 id="global-settings-title">看板设置与全局设备</h2>
-    {current ? <form className="settings-form" onSubmit={submit(async (fields) => {
-      const updated = await api.saveSettings({
-        visibility_mode: fields.get('visibility_mode') as Visibility,
-        probe_stale_minutes: Number(fields.get('probe_stale_minutes')),
-      })
+    {current ? <GlobalSettingsForm current={current} expired={expired} onSaved={(updated) => {
       setSaved(updated)
       thresholdChanged(updated.probe_stale_minutes)
-    }, '已保存看板设置')}>
-      <label>成员用量可见度<select name="visibility_mode" defaultValue={current.visibility_mode}>
-        <option value="transparent">透明</option><option value="anonymous_others">匿名他人</option>
-      </select></label>
-      <label>探针超时阈值（分钟）<input type="number" name="probe_stale_minutes" min={0} max={4294967295}
-        defaultValue={current.probe_stale_minutes} required /></label>
-      <button type="submit" className="primary" disabled={busy}>{busy ? '正在保存…' : '保存设置'}</button>
-      {feedback}
-    </form> : <LoadState error={settings.error} retry={settings.retry} />}
+    }} /> : <LoadState error={settings.error} retry={settings.retry} />}
     <div className="section-heading settings-divider"><h3>全员设备与探针心跳</h3><button onClick={devices.retry}>刷新</button></div>
     {devices.data && current
       ? <DeviceList devices={devices.data} staleMinutes={current.probe_stale_minutes} members={members} />

@@ -55,7 +55,14 @@ export type Device = {
   is_quota_probe: boolean
   last_seen_at: number
 }
-export type Settings = { visibility_mode: Visibility; probe_stale_minutes: number }
+export type SettingsView = {
+  visibility_mode: Visibility
+  usage_interval_minutes: number
+  quota_interval_minutes: number
+  probe_stale_cycles: number
+  probe_stale_minutes: number
+}
+export type UpdateSettingsRequest = Partial<Omit<SettingsView, 'probe_stale_minutes'>>
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public detail?: string) {
@@ -73,6 +80,10 @@ const errorLabels = new Map([
   ['username must be 3–32 characters from [a-z0-9._-]', '登录用户名须为 3–32 位小写字母、数字、点、下划线或连字符'],
   ['password must be at least 8 characters', '密码至少需要 8 个字符'],
   ['member name must not be blank', '显示名不能为空'],
+  ['usage_interval_minutes must be between 3 and 60', '用量同步周期须为 3–60 分钟'],
+  ['quota_interval_minutes must be between 3 and 60', '额度探针周期须为 3–60 分钟'],
+  ['quota_interval_minutes must be at least usage_interval_minutes', '额度探针周期不能短于用量同步周期'],
+  ['probe_stale_cycles must be between 2 and 10', '探针离线判定轮数须为 2–10 轮'],
   ['administrator role required', '需要管理员权限'],
   ['internal server error', '服务端发生错误，请重试'],
 ])
@@ -121,10 +132,10 @@ export const api = {
   guide: (signal: AbortSignal) => request<Guide>('/dashboard/install-guide', 'GET', undefined, signal),
   members: (signal: AbortSignal) => request<AdminMember[]>('/admin/members', 'GET', undefined, signal),
   adminDevices: (signal: AbortSignal) => request<Device[]>('/admin/devices', 'GET', undefined, signal),
-  settings: (signal: AbortSignal) => request<Settings>('/admin/settings', 'GET', undefined, signal),
+  settings: (signal: AbortSignal) => request<SettingsView>('/admin/settings', 'GET', undefined, signal),
   createMember: (name: string, role: Role) => request<CreateMemberResponse>('/admin/members', 'POST', { name, role }),
   updateMember: (id: number, update: UpdateMemberRequest) => request<{ member: AdminMember }>(`/admin/members/${id}`, 'PATCH', update),
   resetLogin: (id: number) => request<ResetLoginResponse>(`/admin/members/${id}/reset-login`, 'POST'),
   rotateMemberIngestToken: (id: number) => request<RotateIngestTokenResponse>(`/admin/members/${id}/rotate-ingest-token`, 'POST'),
-  saveSettings: (settings: Settings) => request<Settings>('/admin/settings', 'PATCH', settings),
+  saveSettings: (settings: UpdateSettingsRequest) => request<SettingsView>('/admin/settings', 'PATCH', settings),
 }
