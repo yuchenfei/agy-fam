@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { api, type LoginRequest, type Member } from './api'
-import { IdentityFields, PasswordFields, useFormAction, validatePassword } from './forms'
+import { GoogleEmailField, IdentityFields, PasswordFields, useFormAction, validatePassword } from './forms'
 import { message } from './ui'
 
 export async function signIn(credentials: LoginRequest) {
@@ -64,9 +64,13 @@ export function CredentialSetup({ member, completed, expired }: { member: Member
     <h1>设置用户名与密码</h1>
     <form className="form-fields" onSubmit={submit(async (fields) => {
       const password = validatePassword(fields)
-      completed(await api.setup({ username: String(fields.get('username')), name: String(fields.get('name')), password }))
+      completed(await api.setup({
+        username: String(fields.get('username')), name: String(fields.get('name')), password,
+        google_email: String(fields.get('google_email') ?? '').trim(),
+      }))
     })}>
       <IdentityFields member={member} />
+      <GoogleEmailField email={member.google_email} required hint="用于关联本机 Magpie 的 agy 流量，其他 Google 账号用量将自动忽略" />
       <PasswordFields />
       {feedback}
       <button className="primary" type="submit" disabled={busy}>{busy ? '正在保存…' : '保存并进入总览'}</button>

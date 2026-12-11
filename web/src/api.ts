@@ -3,7 +3,7 @@ export type Range = '5h' | '7d' | '30d'
 export type Role = 'admin' | 'member'
 export type Visibility = 'transparent' | 'anonymous_others'
 export type Os = 'macos' | 'linux' | 'windows'
-type MemberView = { id: number; name: string; role: Role; username: string | null }
+type MemberView = { id: number; name: string; role: Role; username: string | null; google_email: string | null }
 export type Member = MemberView & { needs_credential_setup: boolean }
 export type LoginRequest = { username: string; password: string } | { token: string }
 export type Usage = {
@@ -42,8 +42,8 @@ export type AdminMember = MemberView & { enabled: boolean; created_at: number; h
 type ResetLoginResponse = { member: AdminMember; web_token: string }
 type RotateIngestTokenResponse = { ingest_token: string }
 type CreateMemberResponse = ResetLoginResponse & RotateIngestTokenResponse
-type UpdateProfileRequest = { username?: string; name?: string }
-type SetupCredentialsRequest = { username: string; name?: string; password: string }
+type UpdateProfileRequest = { username?: string; name?: string; google_email?: string | null }
+type SetupCredentialsRequest = { username: string; name?: string; password: string; google_email: string }
 type ChangePasswordRequest = { current_password: string; new_password: string }
 type UpdateMemberRequest = { name?: string; role?: Role; enabled?: boolean }
 export type Device = {
@@ -80,6 +80,7 @@ const errorLabels = new Map([
   ['username must be 3–32 characters from [a-z0-9._-]', '登录用户名须为 3–32 位小写字母、数字、点、下划线或连字符'],
   ['password must be at least 8 characters', '密码至少需要 8 个字符'],
   ['member name must not be blank', '显示名不能为空'],
+  ['google_email must be a valid email address', '请输入有效的 Google 账号邮箱'],
   ['usage_interval_minutes must be between 3 and 60', '用量同步周期须为 3–60 分钟'],
   ['quota_interval_minutes must be between 3 and 60', '额度探针周期须为 3–60 分钟'],
   ['probe_stale_cycles must be between 2 and 10', '探针离线判定轮数须为 2–10 轮'],

@@ -90,6 +90,7 @@ impl HermesParser {
                 counts: Counts {
                     input: row.get(8)?,
                     cached: row.get(9)?,
+                    cache_write: 0,
                     output: row.get(10)?,
                     thinking: row.get(11)?,
                     requests: row.get(12)?,

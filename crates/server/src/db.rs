@@ -78,6 +78,7 @@ pub(crate) fn member_view(row: &Row<'_>) -> rusqlite::Result<AdminMemberView> {
         created_at: row.get(4)?,
         username: row.get(5)?,
         has_password: row.get(6)?,
+        google_email: row.get(7)?,
     })
 }
 
@@ -88,6 +89,7 @@ pub(crate) fn identity(row: &Row<'_>) -> rusqlite::Result<MemberIdentity> {
         role: parse_enum(row, 2)?,
         username: row.get(3)?,
         needs_credential_setup: row.get(4)?,
+        google_email: row.get(5)?,
     })
 }
 
@@ -100,7 +102,7 @@ pub(crate) fn insert_member(
 ) -> Result<AdminMemberView, Error> {
     Ok(conn.query_row(
         "INSERT INTO members (name, role, web_token_hash, ingest_token_hash, enabled, created_at)
-         VALUES (?1, ?2, ?3, ?4, 1, ?5) RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL",
+         VALUES (?1, ?2, ?3, ?4, 1, ?5) RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email",
         params![
             member_name(name)?,
             enum_name(role),
@@ -183,6 +185,9 @@ impl Database {
         if !columns.iter().any(|column| column == "password_hash") {
             tx.execute("ALTER TABLE members ADD COLUMN password_hash TEXT", [])?;
         }
+        if !columns.iter().any(|column| column == "google_email") {
+            tx.execute("ALTER TABLE members ADD COLUMN google_email TEXT", [])?;
+        }
         tx.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_members_username ON members(username) WHERE username IS NOT NULL",
             [],
@@ -225,7 +230,7 @@ impl Database {
         let member = self
             .conn
             .query_row(
-                "SELECT id, name, role, username, password_hash IS NULL
+                "SELECT id, name, role, username, password_hash IS NULL, google_email
              FROM members WHERE enabled = 1 AND web_token_hash = ?1",
                 [token_hash(token)],
                 identity,
@@ -283,7 +288,7 @@ impl Database {
             .ok_or(Error::Unauthorized)?;
         self.conn
             .query_row(
-                "SELECT id, name, role, username, password_hash IS NULL
+                "SELECT id, name, role, username, password_hash IS NULL, google_email
                  FROM members WHERE enabled = 1 AND id = ?1",
                 [session.member_id],
                 identity,

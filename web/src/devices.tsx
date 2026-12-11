@@ -1,5 +1,45 @@
-import type { AdminMember, Device } from './api'
-import { age, dateTime, Empty, osLabel, Table, useClock } from './ui'
+import { api, type AdminMember, type Device } from './api'
+import { age, Copy, dateTime, Empty, LoadState, osLabel, Table, useClock, useResource } from './ui'
+
+export function Install({ expired }: { expired: () => void }) {
+  const { data, error, retry } = useResource(api.guide, expired)
+  if (!data) return <LoadState error={error} retry={retry} />
+  const commands = [
+    { os: 'macOS', shell: '终端', command: data.macos_command },
+    { os: 'Linux', shell: '终端', command: data.linux_command },
+    { os: 'Windows', shell: 'PowerShell', command: data.windows_command },
+  ]
+  const commonCommands = [
+    ['Ubuntu / Linux 探针模式安装', `${data.linux_command} -s -- --probe`],
+    ['查看客户端状态', '~/.local/bin/agy-agent status'],
+    ['手动同步', '~/.local/bin/agy-agent sync'],
+    ['查看配置', '~/.local/bin/agy-agent config show'],
+    ['自定义 Magpie 用量文件路径', '~/.local/bin/agy-agent config set magpie_usage <路径>'],
+    ['设置 Magpie 账号白名单', '~/.local/bin/agy-agent config set magpie_accounts <标签>'],
+    ['开启额度探针（关闭时改用 false）', '~/.local/bin/agy-agent config set probe true'],
+    ['开启管理员 Hermes 独立试点统计', '~/.local/bin/agy-agent config set hermes_pilot true'],
+    ['自更新客户端', '~/.local/bin/agy-agent update'],
+    ['卸载清理', '~/.local/bin/agy-agent uninstall'],
+  ]
+  return <div className="stack">
+    <p className="muted">在新设备上运行对应命令，并按提示输入管理员发放的设备上报 Token。</p>
+    {commands.map(({ os, shell, command }) => <section className="panel" key={os}>
+      <div className="section-heading"><div><h2>{os}</h2><p className="muted">{shell}</p></div><Copy text={command} /></div>
+      <pre><code>{command}</code></pre>
+    </section>)}
+    <section className="panel" aria-labelledby="common-commands-title">
+      <h2 id="common-commands-title">常用命令与基础用法</h2>
+      <p className="muted mt-2">以下命令适用于 macOS 和 Linux，探针安装示例面向 Ubuntu / Linux。查看或修改本机配置无需重新输入 Token。</p>
+      <p className="muted mt-2">默认自动采集原生 <code>agy</code> 和 Magpie（<code>agy-cli</code> / <code>agy-tui</code>）用量。</p>
+      <dl className="mt-4 grid gap-3">
+        {commonCommands.map(([label, command]) => <div className="grid gap-1" key={command}>
+          <dt className="font-semibold">{label}</dt>
+          <dd><pre><code>{command}</code></pre></dd>
+        </div>)}
+      </dl>
+    </section>
+  </div>
+}
 
 export function DeviceList({ devices, staleMinutes, members }: {
   devices: Device[]; staleMinutes: number; members?: AdminMember[]

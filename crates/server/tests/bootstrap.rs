@@ -22,7 +22,7 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
     .unwrap();
     drop(conn);
 
-    for _ in 0..2 {
+    for expected_email in [None, Some("legacy@example.test")] {
         let (db, generated) = server::Database::open(
             &path,
             server::BootstrapAdmin {
@@ -37,7 +37,7 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
         let conn = Connection::open(&path).unwrap();
         let row = conn
             .query_row(
-                "SELECT m.name, m.web_token_hash, m.ingest_token_hash, m.username, m.password_hash
+                "SELECT m.name, m.web_token_hash, m.ingest_token_hash, m.username, m.password_hash, m.google_email
              FROM members m JOIN devices d ON m.id = d.member_id WHERE d.id = 'legacy-device'",
                 [],
                 |r| {
@@ -47,6 +47,7 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
@@ -58,7 +59,8 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
                 "legacy-web".into(),
                 "legacy-ingest".into(),
                 None,
-                None
+                None,
+                expected_email.map(str::to_owned),
             )
         );
         assert!(conn
@@ -69,6 +71,13 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
                 |r| r.get::<_, bool>(0),
             )
             .unwrap());
+        if expected_email.is_none() {
+            conn.execute(
+                "UPDATE members SET google_email = 'legacy@example.test' WHERE id = 42",
+                [],
+            )
+            .unwrap();
+        }
     }
 }
 

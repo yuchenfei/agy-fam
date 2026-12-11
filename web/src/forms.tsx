@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { ApiError, type Member } from './api'
 import { message } from './ui'
 
@@ -40,6 +40,16 @@ export function IdentityFields({ member }: { member: Member }) {
     </label>
     <label>显示名<input name="name" defaultValue={member.name} required /></label>
   </>
+}
+
+export function GoogleEmailField({ email, required, hint }: { email?: string | null; required?: boolean; hint?: string }) {
+  const hintId = useId()
+  return <label>Google 账号邮箱
+    <input name="google_email" type="email" defaultValue={email ?? ''} autoComplete="email"
+      pattern={String.raw`[^@\s]+@[^@\s]+\.[^@\s]+`} title="请输入有效的 Google 账号邮箱"
+      required={required} aria-describedby={hint ? hintId : undefined} />
+    {hint && <span id={hintId} className="muted">{hint}</span>}
+  </label>
 }
 
 export function PasswordFields() {

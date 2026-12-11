@@ -100,9 +100,10 @@
   - `agy-agent uninstall`：卸载系统定时任务并清理本地配置。
 - **可插拔采集源架构（`SourceParser` Trait）**：
   - 每个 Agent 封装为独立解析模块，统一实现「本机路径发现 → 只读增量解析 → Provider 过滤 → 归一化为 `UsageBucket`」；
-  - 初始内置模块：
+  - 内置采集源
     - `hermes-pilot`：仅显式启用时采集 Hermes 的 `google-ai-ultra` OAuth 独立试点用量。Hermes 的家庭共享池采集待接入。详见 [Hermes 采集规格](docs/sources/hermes.md)。
     - `agy`（拆分为 `agy-cli` / `agy-gui`）：只读解析 Antigravity 本地日志与 SQLite；
+    - `magpie` 默认启用，采集 Magpie 的 `agy-cli` / `agy-tui` 流量，按 `google_email` 过滤成员用量。详见 [Magpie 采集规格](docs/sources/magpie.md)。
   - 后续新增其他工具（如其他 CLI / 代理网关）只需新增一个 `SourceParser` 实现，服务端与数据库无需改动。
 - **三端后台调度**：macOS `launchd` / Linux `systemd --user` timer / Windows 计划任务。
 - **本地只读容错**：按 OS 适配落盘路径；Windows 下对 SQLite/WAL 采用只读临时快照避免文件锁冲突；每次回溯扫描最近活跃窗口确保进行中的会话实时更新。

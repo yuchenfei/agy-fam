@@ -7,7 +7,8 @@ CREATE TABLE members (
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     created_at INTEGER NOT NULL,
     username TEXT,
-    password_hash TEXT
+    password_hash TEXT,
+    google_email TEXT
 );
 
 CREATE TABLE devices (

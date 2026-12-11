@@ -31,6 +31,8 @@ pub struct MemberIdentity {
     pub name: String,
     pub role: Role,
     pub username: Option<String>,
+    #[serde(default)]
+    pub google_email: Option<String>,
     pub needs_credential_setup: bool,
 }
 
@@ -39,12 +41,15 @@ pub struct SetupCredentialsRequest {
     pub username: String,
     pub password: String,
     pub name: Option<String>,
+    pub google_email: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateProfileRequest {
     pub username: Option<String>,
     pub name: Option<String>,
+    #[serde(default)]
+    pub google_email: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +76,8 @@ pub struct AdminMemberView {
     pub enabled: bool,
     pub created_at: i64,
     pub username: Option<String>,
+    #[serde(default)]
+    pub google_email: Option<String>,
     pub has_password: bool,
 }
 

@@ -10,7 +10,10 @@ use protocol::{
 use rusqlite::{params, OptionalExtension};
 
 use crate::{
-    auth::{hash_password, password_work, update_identity, valid_username, verify_password},
+    auth::{
+        hash_password, password_work, update_identity, valid_google_email, valid_username,
+        verify_password,
+    },
     body,
     db::{member_name, token_hash},
     session_cookie, App, Body, Error,
@@ -47,11 +50,13 @@ pub(crate) async fn profile(
         let request = body(request)?;
         let username = request.username.as_deref().map(valid_username).transpose()?;
         let name = request.name.as_deref().map(member_name).transpose()?;
+        let google_email = request.google_email.as_deref().map(valid_google_email).transpose()?;
         let member = update_identity(
             &db.conn,
-            "UPDATE members SET username = COALESCE(?2, username), name = COALESCE(?3, name)
-             WHERE id = ?1 AND enabled = 1 RETURNING id, name, role, username, password_hash IS NULL",
-            params![member.id, username, name],
+            "UPDATE members SET username = COALESCE(?2, username), name = COALESCE(?3, name),
+                google_email = COALESCE(?4, google_email)
+             WHERE id = ?1 AND enabled = 1 RETURNING id, name, role, username, password_hash IS NULL, google_email",
+            params![member.id, username, name, google_email],
         )?.ok_or(Error::Unauthorized)?;
         Ok(Json(member))
     }).await

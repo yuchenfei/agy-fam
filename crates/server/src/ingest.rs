@@ -129,12 +129,18 @@ pub(crate) async fn usage(
             }
         }
         let config = settings(&tx)?;
+        let google_email = tx.query_row(
+            "SELECT google_email FROM members WHERE id = ?1",
+            [member_id],
+            |row| row.get(0),
+        )?;
         tx.commit()?;
         Ok(Json(IngestUsageResponse {
             accepted_buckets: request.buckets.len(),
             sync_policy: Some(SyncPolicy {
                 usage_interval_minutes: config.usage_interval_minutes,
                 quota_interval_minutes: config.quota_interval_minutes,
+                google_email,
             }),
         }))
     }).await

@@ -129,7 +129,7 @@ pub(super) fn usage(bytes: &[u8]) -> Option<Usage> {
             *count = i64::try_from(value).ok()?;
         }
     }
-    if usage.counts.tokens() == [0; 5] {
+    if usage.counts.tokens().into_iter().all(|count| count == 0) {
         return None;
     }
     usage.counts.requests = 1;

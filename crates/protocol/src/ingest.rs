@@ -38,10 +38,12 @@ pub struct IngestUsageRequest {
     pub buckets: Vec<UsageBucketInput>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncPolicy {
     pub usage_interval_minutes: u32,
     pub quota_interval_minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google_email: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

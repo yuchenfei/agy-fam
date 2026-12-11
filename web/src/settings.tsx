@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { AdminPanels } from './admin'
 import { api, type Member } from './api'
 import { DeviceList } from './devices'
-import { IdentityFields, PasswordFields, useFormAction, validatePassword } from './forms'
+import { GoogleEmailField, IdentityFields, PasswordFields, useFormAction, validatePassword } from './forms'
 import { LoadState, Modal, TokenResult, useResource } from './ui'
 
 type AccountProps = { viewer: Member; updated: (member: Member) => void; expired: () => void }
@@ -15,10 +15,15 @@ function PersonalSettings({ viewer, updated, expired }: AccountProps) {
     <h2 id="personal-settings-title">个人设置</h2>
     <div className="personal-forms">
       <form className="form-fields" onSubmit={profile.submit(async (fields) => {
-        updated(await api.updateProfile({ username: String(fields.get('username')), name: String(fields.get('name')) }))
+        updated(await api.updateProfile({
+          username: String(fields.get('username')), name: String(fields.get('name')),
+          google_email: String(fields.get('google_email') ?? '').trim() || undefined,
+        }))
       }, '已保存个人资料')}>
         <h3>个人资料</h3>
         <IdentityFields key={`${viewer.username}:${viewer.name}`} member={viewer} />
+        <GoogleEmailField key={viewer.google_email ?? ''} email={viewer.google_email} required={Boolean(viewer.google_email)}
+          hint={viewer.google_email ? undefined : '尚未填写，填写后将自动同步到你名下的 agy-agent 用于按邮箱过滤 Magpie 记录'} />
         {profile.feedback}
         <button className="primary" type="submit" disabled={profile.busy}>{profile.busy ? '正在保存…' : '保存个人资料'}</button>
       </form>

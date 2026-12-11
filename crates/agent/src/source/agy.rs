@@ -1,13 +1,12 @@
 mod sqlite;
 
-use super::{entries, validate_width, Buckets, Counts, SourceParser, SourceState};
+use super::{entries, log_anchor, validate_width, Buckets, Counts, SourceParser, SourceState};
 use crate::{wal_copy::FileStamp, Result};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    hash::{DefaultHasher, Hash, Hasher},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -185,16 +184,6 @@ impl SourceParser for AgyParser {
     }
 }
 
-fn anchor(file: &mut File, offset: u64) -> std::io::Result<u64> {
-    let len = offset.min(256);
-    file.seek(SeekFrom::Start(offset - len))?;
-    let mut bytes = vec![0; len as usize];
-    file.read_exact(&mut bytes)?;
-    let mut hash = DefaultHasher::new();
-    bytes.hash(&mut hash);
-    Ok(hash.finish())
-}
-
 fn read_log(path: &Path, cursor: &mut Option<LogCursor>) -> Result<()> {
     let mut file = File::open(path)?;
     let stamp = FileStamp::from_metadata(&file.metadata()?)?;
@@ -210,7 +199,7 @@ fn read_log(path: &Path, cursor: &mut Option<LogCursor>) -> Result<()> {
                 && old.stamp.identity == stamp.identity
                 && stamp.len > old.stamp.len =>
         {
-            anchor(&mut file, old.offset)? == old.anchor
+            log_anchor(&mut file, old.offset)? == old.anchor
         }
         _ => false,
     };
@@ -236,7 +225,7 @@ fn read_log(path: &Path, cursor: &mut Option<LogCursor>) -> Result<()> {
         }
         line.clear();
     }
-    let anchor = anchor(&mut file, offset)?;
+    let anchor = log_anchor(&mut file, offset)?;
     let end_stamp = FileStamp::from_metadata(&file.metadata()?)?;
     if end_stamp != stamp && end_stamp.len <= stamp.len {
         return Err(crate::Error::Invalid("transcript changed while reading"));
@@ -316,6 +305,7 @@ impl TranscriptStep {
         let counts = Counts {
             input: self.input_tokens.unwrap_or(0),
             cached: self.cache_read_tokens.unwrap_or(0),
+            cache_write: 0,
             output: self.output_tokens.unwrap_or(0),
             thinking: self.thinking_tokens.unwrap_or(0),
             requests: 1,

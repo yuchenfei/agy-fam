@@ -6,6 +6,7 @@
 - **Resume / next slice**: read `docs/HANDOFF.md` at session start to check phase status, open verifications, and Phase 1 acceptance bars.
 - **Hermes parser**: read `docs/sources/hermes.md` when implementing or debugging `hermes` local `state.db` ingestion and snapshot-diff bucketing.
 - **Antigravity parser & quota probe**: read `docs/sources/agy.md` when implementing or debugging `agy-cli` / `agy-gui` parsing, Windows WAL handling, or `agy usage --json` / `external_quota.json` quota probing.
+- **Magpie parser** reads gateway `agy-cli` / `agy-tui` traffic by default and filters by `google_email`. For path discovery, deduplication, or account filtering, see [Magpie source spec](docs/sources/magpie.md).
 
 ## Guardrails
 

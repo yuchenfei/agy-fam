@@ -21,12 +21,30 @@ async fn activation_transitions_to_normalized_username_and_password_login() {
     let active = activation.ok_json::<Value>(StatusCode::OK);
     assert_eq!(active["member"]["needs_credential_setup"], true);
     assert_eq!(active["member"]["username"], Value::Null);
-    let setup = |username, password| {
-        server.request(
+    assert_eq!(active["member"].get("google_email"), Some(&Value::Null));
+    let submit_setup = |body| {
+        server.web(
             "POST",
             "/api/v1/account/setup",
-            Some((header::COOKIE, activation.cookie())),
-            Some(json!({"username":username,"password":password,"name":" Renamed "})),
+            activation.cookie(),
+            Some(body),
+        )
+    };
+    let mut incomplete = json!({"username":"admin.user","password":PASSWORD});
+    let missing: ErrorResponse = submit_setup(incomplete.clone())
+        .await
+        .ok_json(StatusCode::BAD_REQUEST);
+    assert!(missing.error.contains("google_email"));
+    for invalid in [Value::Null, json!("   "), json!("admin@@example.test")] {
+        incomplete["google_email"] = invalid;
+        let response: ErrorResponse = submit_setup(incomplete.clone())
+            .await
+            .ok_json(StatusCode::BAD_REQUEST);
+        assert!(response.error.contains("google_email"));
+    }
+    let setup = |username, password| {
+        submit_setup(
+            json!({"username":username,"password":password,"name":" Renamed ","google_email":" Admin@Example.TEST "}),
         )
     };
     setup("a!", PASSWORD)
@@ -40,15 +58,24 @@ async fn activation_transitions_to_normalized_username_and_password_login() {
         .ok_json(StatusCode::OK);
     assert_eq!(configured["username"], "admin.user");
     assert_eq!(configured["name"], "Renamed");
+    assert_eq!(configured["google_email"], "admin@example.test");
     assert_eq!(configured["needs_credential_setup"], false);
     server
         .me(earlier_activation.cookie())
         .await
         .expect_status(StatusCode::UNAUTHORIZED);
-    server
-        .me(activation.cookie())
+    assert_eq!(
+        server
+            .me(activation.cookie())
+            .await
+            .ok_json::<Value>(StatusCode::OK),
+        configured
+    );
+    let members = server
+        .web("GET", "/api/v1/admin/members", activation.cookie(), None)
         .await
-        .expect_status(StatusCode::OK);
+        .ok_json::<Value>(StatusCode::OK);
+    assert_eq!(members[0]["google_email"], "admin@example.test");
     setup("other", PASSWORD)
         .await
         .expect_status(StatusCode::CONFLICT);
@@ -154,6 +181,39 @@ async fn profile_updates_own_identity_and_rejects_normalized_duplicate_usernames
         .password_login("new.user", PASSWORD)
         .await
         .expect_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn profile_updates_google_email_and_preserves_it_when_omitted() {
+    let server = TestServer::new();
+    let activation = server.login(WEB).await;
+    let cookie = activation.cookie();
+    server
+        .setup(cookie, "admin-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let profile = |body| server.web("PATCH", "/api/v1/account/profile", cookie, Some(body));
+    let invalid: ErrorResponse =
+        profile(json!({"google_email":"admin@example", "name":"Rejected"}))
+            .await
+            .ok_json(StatusCode::BAD_REQUEST);
+    assert!(invalid.error.contains("google_email"));
+    let current: Value = server.me(cookie).await.ok_json(StatusCode::OK);
+    assert_eq!(current["name"], "Test Admin");
+    assert_eq!(current["google_email"], "admin-user@example.test");
+
+    let updated: Value = profile(json!({"google_email":"  New.Admin@Example.TEST  "}))
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(updated["google_email"], "new.admin@example.test");
+    let renamed: Value = profile(json!({"name":"Renamed"}))
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(renamed["google_email"], "new.admin@example.test");
+    assert_eq!(
+        server.me(cookie).await.ok_json::<Value>(StatusCode::OK),
+        renamed
+    );
 }
 
 #[tokio::test]
@@ -470,7 +530,7 @@ impl TestServer {
             "POST",
             "/api/v1/account/setup",
             cookie,
-            Some(json!({"username":username, "password":PASSWORD})),
+            Some(json!({"username":username, "password":PASSWORD, "google_email":format!("{username}@example.test")})),
         )
         .await
     }
@@ -883,6 +943,62 @@ async fn usage_heartbeat_returns_latest_sync_intervals() {
             })
         );
     }
+}
+
+#[tokio::test]
+async fn usage_heartbeat_returns_the_authenticated_members_current_google_email() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let member = server.create_member(admin.cookie(), "Member").await;
+    let activation = server.login(&member.web_token).await;
+    let cookie = activation.cookie();
+    let heartbeat = |device| {
+        let mut body = usage(device, 0);
+        body["buckets"] = json!([]);
+        body
+    };
+    let member_usage = |device| ingest(&server, "usage", &member.ingest_token, heartbeat(device));
+    let unbound: Value = member_usage("member-laptop").await.ok_json(StatusCode::OK);
+    assert!(unbound["sync_policy"].is_object());
+    assert!(unbound["sync_policy"].get("google_email").is_none());
+
+    server
+        .setup(admin.cookie(), "admin-user")
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .setup(cookie, "member-user")
+        .await
+        .expect_status(StatusCode::OK);
+    let bound: Value = member_usage("member-laptop").await.ok_json(StatusCode::OK);
+    assert_eq!(
+        bound["sync_policy"]["google_email"],
+        "member-user@example.test"
+    );
+
+    server
+        .web(
+            "PATCH",
+            "/api/v1/account/profile",
+            cookie,
+            Some(json!({"google_email":" Updated@Example.TEST "})),
+        )
+        .await
+        .expect_status(StatusCode::OK);
+    for device in ["member-laptop", "member-desktop"] {
+        let updated: Value = member_usage(device).await.ok_json(StatusCode::OK);
+        assert_eq!(
+            updated["sync_policy"]["google_email"],
+            "updated@example.test"
+        );
+    }
+    let other: Value = ingest(&server, "usage", INGEST, heartbeat("admin-device"))
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(
+        other["sync_policy"]["google_email"],
+        "admin-user@example.test"
+    );
 }
 
 #[tokio::test]

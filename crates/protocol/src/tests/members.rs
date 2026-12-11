@@ -5,17 +5,33 @@ fn login_payloads_preserve_identity_and_role_names() {
     round_trip::<LoginRequest>(json!({"token": "synthetic-web-placeholder"}));
     round_trip::<LoginRequest>(json!({"username": "alex", "password": "synthetic-password"}));
     round_trip::<LoginResponse>(json!({"member": {
-        "id": 7, "name": "Alex", "role": "member", "username": null, "needs_credential_setup": true
+        "id": 7, "name": "Alex", "role": "member", "username": null, "google_email": null,
+        "needs_credential_setup": true
     }}));
     assert_eq!(round_trip::<Role>(json!("admin")), Role::Admin);
     assert_eq!(round_trip::<Role>(json!("member")), Role::Member);
 }
 
 #[test]
+fn member_views_accept_legacy_payloads_without_google_email() {
+    let identity: MemberIdentity = serde_json::from_value(json!({
+        "id": 7, "name": "Alex", "role": "member", "username": null, "needs_credential_setup": true
+    }))
+    .unwrap();
+    assert_eq!(identity.google_email, None);
+    let member: AdminMemberView = serde_json::from_value(json!({
+        "id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120,
+        "username": null, "has_password": false
+    }))
+    .unwrap();
+    assert_eq!(member.google_email, None);
+}
+
+#[test]
 fn admin_member_payloads_expose_tokens_only_at_creation() {
     let member = json!({
         "id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120,
-        "username": null, "has_password": false
+        "username": null, "google_email": null, "has_password": false
     });
     round_trip::<CreateMemberRequest>(json!({"name": "Alex", "role": "member"}));
     round_trip::<CreateMemberResponse>(json!({
@@ -34,11 +50,14 @@ fn admin_member_payloads_expose_tokens_only_at_creation() {
 #[test]
 fn account_payloads_round_trip_and_allow_partial_updates() {
     round_trip::<SetupCredentialsRequest>(json!({
-        "username": "alex", "password": "synthetic-password", "name": null
+        "username": "alex", "password": "synthetic-password", "name": null, "google_email": "alex@example.test"
     }));
-    round_trip::<UpdateProfileRequest>(json!({"username": "alex", "name": null}));
+    round_trip::<UpdateProfileRequest>(
+        json!({"username": "alex", "name": null, "google_email": "alex@example.test"}),
+    );
     let partial: UpdateProfileRequest = serde_json::from_value(json!({"name": "Alex"})).unwrap();
     assert_eq!(partial.username, None);
+    assert_eq!(partial.google_email, None);
     round_trip::<ChangePasswordRequest>(json!({
         "current_password": "synthetic-password", "new_password": "another-password"
     }));
@@ -48,7 +67,7 @@ fn account_payloads_round_trip_and_allow_partial_updates() {
     round_trip::<ResetLoginResponse>(json!({
         "member": {
             "id": 7, "name": "Alex", "role": "member", "enabled": true, "created_at": 120,
-            "username": "alex", "has_password": false
+            "username": "alex", "google_email": "alex@example.test", "has_password": false
         },
         "web_token": "synthetic-web-placeholder"
     }));

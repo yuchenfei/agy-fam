@@ -35,6 +35,26 @@ test('a configured-account response is distinguishable from a bad password', asy
   await assert.rejects(api.login({ token: 'test-activation' }), { name: 'Error', status: 401, message: '账号已配置，请使用用户名和密码登录' })
 })
 
+const profile = { username: 'member', name: '测试成员', google_email: 'member@example.com' }
+const member = { ...profile, id: 1, role: 'member', needs_credential_setup: false }
+const credentials = { ...profile, password: 'test-password' }
+
+test('account setup sends the Google account email with the credentials', async (t) => {
+  expectRequest(t, 'POST', '/account/setup', credentials, Response.json(member))
+  assert.deepEqual(await api.setup(credentials), member)
+})
+
+test('profile PATCH sends the Google account email and returns the updated member', async (t) => {
+  expectRequest(t, 'PATCH', '/account/profile', profile, Response.json(member))
+  assert.deepEqual(await api.updateProfile(profile), member)
+})
+
+test('account setup shows a Chinese validation message for a rejected Google account email', async (t) => {
+  const detail = 'google_email must be a valid email address'
+  expectRequest(t, 'POST', '/account/setup', credentials, Response.json({ error: detail }, { status: 400 }))
+  await assert.rejects(api.setup(credentials), { status: 400, detail, message: '请输入有效的 Google 账号邮箱' })
+})
+
 const settingsUpdate = {
   visibility_mode: 'anonymous_others',
   usage_interval_minutes: 10,

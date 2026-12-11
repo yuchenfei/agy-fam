@@ -26,7 +26,7 @@ pub(crate) async fn members(
     app.web(&headers, true, |db, _| {
         let mut statement = db
             .conn
-            .prepare("SELECT id, name, role, enabled, created_at, username, password_hash IS NOT NULL FROM members ORDER BY id")?;
+            .prepare("SELECT id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email FROM members ORDER BY id")?;
         let rows = statement
             .query_map([], member_view)?
             .collect::<rusqlite::Result<_>>()?;
@@ -86,7 +86,7 @@ pub(crate) async fn update_member(
         let member = db.conn.query_row(
             "UPDATE members SET name = COALESCE(?2, name), role = COALESCE(?3, role), enabled = COALESCE(?4, enabled),
                 web_token_hash = COALESCE(?5, web_token_hash), ingest_token_hash = COALESCE(?6, ingest_token_hash)
-             WHERE id = ?1 RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL",
+             WHERE id = ?1 RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email",
             params![id, name, request.role.map(enum_name), request.enabled, web_hash, ingest_hash],
             member_view,
         ).optional()?.ok_or(Error::NotFound)?;
@@ -111,7 +111,7 @@ pub(crate) async fn reset_login(
             .conn
             .query_row(
                 "UPDATE members SET password_hash = NULL, web_token_hash = ?2 WHERE id = ?1
-             RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL",
+             RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email",
                 params![id, token_hash(&web_token)],
                 member_view,
             )

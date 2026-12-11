@@ -144,7 +144,7 @@ export function AdminPanels({ viewer, version, expired, updated, thresholdChange
   const [action, setAction] = useState<Action>()
   const [result, setResult] = useState<Result>()
   const members = (changed ?? loaded.data)?.map((member) => member.id === viewer.id
-    ? { ...member, name: viewer.name, username: viewer.username } : member)
+    ? { ...member, name: viewer.name, username: viewer.username, google_email: viewer.google_email } : member)
 
   function updateMember(member: AdminMember) {
     setChanged((previous) => {
@@ -160,10 +160,10 @@ export function AdminPanels({ viewer, version, expired, updated, thresholdChange
       <div className="section-heading"><div><h2 id="members-title">成员管理</h2>
         {version && <p className="muted">服务端版本 v{version}</p>}
       </div><button className="primary" disabled={!members} onClick={() => setAction({ kind: 'create' })}>新建成员</button></div>
-      {members ? <Table columns={['显示名', '登录用户名', '密码状态', '角色', '启停状态', '操作']}>
+      {members ? <Table columns={['显示名', '登录用户名', 'Google 账号邮箱', '密码状态', '角色', '启停状态', '操作']}>
         {members.map((member) => <tr key={member.id}>
           <th scope="row">{member.name}{member.id === viewer.id && <span className="self-label">我</span>}</th>
-          <td>{member.username ?? '—'}</td><td>{member.has_password ? '已配置' : '待激活'}</td>
+          <td>{member.username ?? '—'}</td><td>{member.google_email ?? '未填写'}</td><td>{member.has_password ? '已配置' : '待激活'}</td>
           <td>{roleLabel[member.role]}</td><td>{member.enabled ? '已启用' : '已停用'}</td>
           <td><div className="member-actions">
             <button onClick={() => setAction({ kind: 'rename', member })}>改名</button>

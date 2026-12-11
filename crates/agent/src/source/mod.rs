@@ -1,17 +1,20 @@
 mod agy;
 mod hermes;
+mod magpie;
 mod protobuf;
 
 pub use agy::AgyParser;
 pub use hermes::HermesParser;
+pub use magpie::MagpieParser;
 
 use crate::{Error, Result};
 use protocol::{bucket_floor, UsageBucketInput};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs,
-    io::ErrorKind,
+    fs::{self, File},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -26,6 +29,8 @@ pub trait SourceParser {
 pub struct SourceState {
     hermes: hermes::HermesState,
     agy: BTreeMap<String, agy::AgyState>,
+    #[serde(default)]
+    magpie: Option<magpie::LogCursor>,
     diagnostics: BTreeMap<String, Vec<String>>,
 }
 
@@ -39,17 +44,24 @@ impl SourceState {
 struct Counts {
     input: i64,
     cached: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    cache_write: i64,
     output: i64,
     thinking: i64,
     requests: i64,
     cost: Option<f64>,
 }
 
+fn is_zero(count: &i64) -> bool {
+    *count == 0
+}
+
 impl Counts {
-    fn tokens(self) -> [i64; 5] {
+    fn tokens(self) -> [i64; 6] {
         [
             self.input,
             self.cached,
+            self.cache_write,
             self.output,
             self.thinking,
             self.requests,
@@ -74,6 +86,7 @@ impl Counts {
         Some(Self {
             input: self.input - previous.input,
             cached: self.cached - previous.cached,
+            cache_write: self.cache_write - previous.cache_write,
             output: self.output - previous.output,
             thinking: self.thinking - previous.thinking,
             requests: self.requests - previous.requests,
@@ -82,7 +95,7 @@ impl Counts {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Buckets(BTreeMap<i64, BTreeMap<String, Counts>>);
 
 impl Buckets {
@@ -107,6 +120,7 @@ impl Buckets {
         *bucket = Counts {
             input: sum(bucket.input, counts.input)?,
             cached: sum(bucket.cached, counts.cached)?,
+            cache_write: sum(bucket.cache_write, counts.cache_write)?,
             output: sum(bucket.output, counts.output)?,
             thinking: sum(bucket.thinking, counts.thinking)?,
             requests: sum(bucket.requests, counts.requests)?,
@@ -133,6 +147,17 @@ impl Buckets {
             })
             .collect()
     }
+}
+
+fn log_anchor(file: &mut File, offset: u64) -> std::io::Result<u64> {
+    let len = offset.min(256);
+    file.seek(SeekFrom::Start(offset - len))?;
+    let mut bytes = [0; 256];
+    let bytes = &mut bytes[..len as usize];
+    file.read_exact(bytes)?;
+    let mut hash = DefaultHasher::new();
+    bytes.hash(&mut hash);
+    Ok(hash.finish())
 }
 
 fn validate_width(width: i64) -> Result<()> {

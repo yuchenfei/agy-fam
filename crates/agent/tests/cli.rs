@@ -16,6 +16,8 @@ fn run(config: &Path, home: &Path, args: &[&str]) -> Output {
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("LOCALAPPDATA", home)
+        .env("APPDATA", home.join("roaming"))
+        .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove("HERMES_HOME")
         .env_remove("ANTIGRAVITY_GEMINI_DIR")
         .output()
@@ -27,10 +29,24 @@ fn request(stream: TcpStream, fail: bool) -> serde_json::Value {
 }
 
 fn ingest_request(
-    mut stream: TcpStream,
+    stream: TcpStream,
     endpoint: &str,
     fail: bool,
     policy: Option<(u32, u32)>,
+) -> serde_json::Value {
+    ingest_with_policy(
+        stream,
+        endpoint,
+        fail,
+        policy.map(|(usage, quota)| sync_policy(usage, quota)),
+    )
+}
+
+fn ingest_with_policy(
+    mut stream: TcpStream,
+    endpoint: &str,
+    fail: bool,
+    policy: Option<serde_json::Value>,
 ) -> serde_json::Value {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -65,8 +81,8 @@ fn ingest_request(
         serde_json::json!({"accepted_pools": count("pools")})
     } else {
         let mut reply = serde_json::json!({"accepted_buckets": count("buckets")});
-        if let Some((usage, quota)) = policy {
-            reply["sync_policy"] = sync_policy(usage, quota);
+        if let Some(policy) = policy {
+            reply["sync_policy"] = policy;
         }
         reply
     }
@@ -102,6 +118,184 @@ fn policy_server(
 
 fn read_state(config: &Path) -> serde_json::Value {
     serde_json::from_reader(fs::File::open(config.join("state.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn init_persists_the_synced_google_email_for_status() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let status = || successful_stdout(run(&config, home.path(), &["status"]));
+    assert!(status().contains("google_email: none"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let mut policy = sync_policy(5, 15);
+    policy["google_email"] = "pool@example.test".into();
+    let reply = policy.clone();
+    let worker = thread::spawn(move || {
+        ingest_with_policy(listener.accept().unwrap().0, "usage", false, Some(reply));
+    });
+    successful_stdout(run(
+        &config,
+        home.path(),
+        &["init", "--server", &server, "--token", "synthetic-token"],
+    ));
+    worker.join().unwrap();
+    assert_eq!(read_state(&config)["sync_policy"], policy);
+    assert!(status().contains("google_email: pool@example.test"));
+}
+
+#[test]
+fn sync_collects_magpie_by_default_using_the_server_email() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let source = home.path().join(".config/magpie/usage.jsonl");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let rows = [
+        (
+            "agy-cli",
+            "gateway",
+            " POOL@example.test ",
+            "synthetic-cli",
+            7,
+            0,
+        ),
+        ("agy-tui", "gateway", "legacy-tui", "synthetic-tui", 3, 0),
+        (
+            "agy-tui",
+            "gateway",
+            "other@example.test",
+            "other-model",
+            50,
+            0,
+        ),
+        (
+            "agy-cli",
+            "log",
+            "pool@example.test",
+            "backfill-model",
+            50,
+            0,
+        ),
+        (
+            "agy-cli",
+            "gateway",
+            "pool@example.test",
+            "synthetic-cli",
+            0,
+            1,
+        ),
+    ];
+    let usage: String = rows
+        .into_iter()
+        .map(|(provider, source, account, model, input, cache_read)| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "t": "1970-01-01T01:05:02+01:00", "requestedModel": "group/main",
+                    "provider": provider, "source": source, "providerAccount": account,
+                    "model": model, "in": input, "out": 0, "cache_read": cache_read,
+                    "finish_reason": if cache_read == 1 { "tool_handoff" } else { "stop" },
+                })
+            )
+        })
+        .collect();
+    fs::write(&source, &usage).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let mut policy = sync_policy(5, 15);
+    policy["google_email"] = "pool@example.test".into();
+    let worker = thread::spawn(move || {
+        request(listener.accept().unwrap().0, false);
+        [
+            ingest_with_policy(listener.accept().unwrap().0, "usage", false, Some(policy)),
+            request(listener.accept().unwrap().0, false),
+            request(listener.accept().unwrap().0, false),
+        ]
+    });
+    successful_stdout(run(
+        &config,
+        home.path(),
+        &["init", "--server", &server, "--token", "synthetic-token"],
+    ));
+    for _ in 0..3 {
+        successful_stdout(run(&config, home.path(), &["sync"]));
+    }
+    let [before_policy, filtered, unchanged] = worker.join().unwrap();
+    assert_eq!(before_policy["buckets"].as_array().unwrap().len(), 3);
+    let buckets = filtered["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0]["model"], "other-model");
+    assert_eq!(buckets[0]["input_tokens"], 0);
+    assert_eq!(unchanged["buckets"], serde_json::json!([]));
+    let state = read_state(&config);
+    assert_eq!(state["sync_policy"]["google_email"], "pool@example.test");
+    let saved = state["buckets"].as_array().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0]["source"], "magpie");
+    assert_eq!(saved[0]["model"], "synthetic-cli");
+    assert_eq!(saved[0]["bucket_start"], 300);
+    assert_eq!(saved[0]["input_tokens"], 7);
+    assert_eq!(saved[0]["cached_tokens"], 1);
+    assert_eq!(saved[0]["request_count"], 2);
+    assert_eq!(saved[1]["source"], "magpie");
+    assert_eq!(saved[1]["model"], "synthetic-tui");
+    assert_eq!(fs::read_to_string(source).unwrap(), usage);
+}
+
+#[test]
+fn magpie_prefers_configured_path_then_xdg_and_home_defaults() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    write_config(&config, "https://example.test/");
+    let preview_models = || {
+        let stdout = successful_stdout(run(&config, home.path(), &["sync", "--dry-run"]));
+        let request: protocol::IngestUsageRequest = serde_json::from_str(&stdout).unwrap();
+        request
+            .buckets
+            .into_iter()
+            .map(|bucket| bucket.model)
+            .collect::<Vec<_>>()
+    };
+    let paths = [
+        (".config/magpie/usage.jsonl", "home-model"),
+        ("xdg/magpie/usage.jsonl", "xdg-model"),
+        ("custom.jsonl", "custom-model"),
+    ];
+    if cfg!(windows) {
+        let windows = home.path().join("roaming/magpie/usage.jsonl");
+        fs::create_dir_all(windows.parent().unwrap()).unwrap();
+        fs::write(windows, format!("{}\n", serde_json::json!({
+            "t": "1970-01-01T00:05:02Z", "provider": "agy-cli", "model": "windows-model", "in": 1,
+        }))).unwrap();
+        assert_eq!(preview_models(), ["windows-model"]);
+    }
+    for (relative, model) in paths {
+        let path = home.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "t": "1970-01-01T00:05:02Z", "provider": "agy-cli", "model": model, "in": 1,
+                })
+            ),
+        )
+        .unwrap();
+        if relative == "custom.jsonl" {
+            successful_stdout(run(
+                &config,
+                home.path(),
+                &["config", "set", "magpie_usage", path.to_str().unwrap()],
+            ));
+        }
+        assert_eq!(preview_models(), [model]);
+    }
+    fs::remove_file(home.path().join("custom.jsonl")).unwrap();
+    assert!(preview_models().is_empty());
+    assert!(!config.join("state.json").exists());
 }
 
 #[test]
@@ -331,6 +525,46 @@ fn config_set_accepts_positional_keys_and_mixed_syntax() {
         set(&["agy_command", custom.to_str().unwrap()])["quota"]["Agy"],
         custom.to_str().unwrap()
     );
+}
+
+#[test]
+fn config_set_accepts_magpie_keys_and_clears_empty_values() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    write_config(&config, "https://example.test/");
+    let usage = home.path().join("synthetic usage.jsonl");
+    let set = |args: &[&str]| {
+        successful_stdout(run(
+            &config,
+            home.path(),
+            &[&["config", "set"], args].concat(),
+        ));
+        read_config(&config)
+    };
+    for args in [
+        [
+            "magpie_usage",
+            usage.to_str().unwrap(),
+            "--magpie_accounts",
+            " Pool@Example.Test ,legacy-tui",
+        ],
+        [
+            "--magpie-usage",
+            usage.to_str().unwrap(),
+            "magpie-accounts",
+            " Pool@Example.Test ,legacy-tui",
+        ],
+    ] {
+        let saved = set(&args);
+        assert_eq!(saved["magpie_usage"], usage.to_str().unwrap());
+        assert_eq!(
+            saved["magpie_accounts"],
+            serde_json::json!(["pool@example.test", "legacy-tui"])
+        );
+    }
+    let cleared = set(&["magpie-usage=", "--magpie_accounts", ""]);
+    assert!(cleared["magpie_usage"].is_null());
+    assert_eq!(cleared["magpie_accounts"], serde_json::json!([]));
 }
 
 #[test]

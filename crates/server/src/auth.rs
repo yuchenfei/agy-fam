@@ -153,7 +153,7 @@ async fn password_login(
         let member = db
             .conn
             .query_row(
-                "SELECT id, name, role, username, password_hash IS NULL FROM members
+                "SELECT id, name, role, username, password_hash IS NULL, google_email FROM members
              WHERE id = ?1 AND username = ?2 AND password_hash = ?3 AND enabled = 1",
                 params![id, username, hash],
                 identity,
@@ -184,20 +184,21 @@ pub(crate) async fn setup(
     headers: HeaderMap,
     request: Body<SetupCredentialsRequest>,
 ) -> Result<Json<MemberIdentity>, Error> {
-    let (username, password, name) = app
+    let (username, password, name, google_email) = app
         .web(&headers, false, move |_, member| {
             if !member.needs_credential_setup {
                 return Err(Error::AlreadySetup);
             }
             let request = body(request)?;
             let username = valid_username(&request.username)?;
+            let google_email = valid_google_email(&request.google_email)?;
             let name = request
                 .name
                 .as_deref()
                 .map(member_name)
                 .transpose()?
                 .map(str::to_owned);
-            Ok((username, request.password, name))
+            Ok((username, request.password, name, google_email))
         })
         .await?;
     let hash = password_work(&app, move || hash_password(&password)).await?;
@@ -206,10 +207,10 @@ pub(crate) async fn setup(
         .ok_or(Error::Unauthorized)?;
     app.web(&headers, false, move |db, member| {
         let configured = update_identity(&db.conn,
-            "UPDATE members SET username = ?2, name = COALESCE(?3, name), password_hash = ?4, web_token_hash = ?5
+            "UPDATE members SET username = ?2, name = COALESCE(?3, name), password_hash = ?4, web_token_hash = ?5, google_email = ?6
              WHERE id = ?1 AND enabled = 1 AND password_hash IS NULL
-             RETURNING id, name, role, username, password_hash IS NULL",
-            params![member.id, username, name, hash, token_hash(&random_token())],
+             RETURNING id, name, role, username, password_hash IS NULL, google_email",
+            params![member.id, username, name, hash, token_hash(&random_token()), google_email],
         )?.ok_or(Error::AlreadySetup)?;
         db.revoke_sessions(member.id, Some(&session));
         Ok(Json(configured))
@@ -266,6 +267,22 @@ pub(crate) fn valid_username(username: &str) -> Result<String, Error> {
     })
 }
 
+pub(crate) fn valid_google_email(email: &str) -> Result<String, Error> {
+    let email = email.trim();
+    if let Some((local, domain)) = email.split_once('@') {
+        if !local.is_empty()
+            && domain.contains('.')
+            && !domain.contains('@')
+            && !email.contains(char::is_whitespace)
+        {
+            return Ok(email.to_ascii_lowercase());
+        }
+    }
+    Err(Error::BadRequest(
+        "google_email must be a valid email address".into(),
+    ))
+}
+
 pub(crate) fn hash_password(password: &str) -> Result<String, Error> {
     if password.chars().take(8).count() < 8 {
         return Err(Error::BadRequest(
@@ -304,6 +321,34 @@ mod tests {
         assert!(normalize_username(&"a".repeat(32)).is_some());
         for invalid in ["ab", "a b", "a/b", "aéz", &"a".repeat(33)] {
             assert_eq!(normalize_username(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn google_email_trims_outer_whitespace_and_lowercases_ascii() {
+        assert_eq!(
+            valid_google_email("\t É.X+Alias@EXAMPLE.TEST \n").unwrap(),
+            "É.x+alias@example.test"
+        );
+    }
+
+    #[test]
+    fn google_email_rejects_invalid_address_parts() {
+        for email in [
+            "",
+            "  ",
+            "user.example.test",
+            "@example.test",
+            "user@",
+            "user@example",
+            "user@@example.test",
+            "user name@example.test",
+            "user@exam\u{a0}ple.test",
+        ] {
+            assert!(
+                matches!(valid_google_email(email), Err(Error::BadRequest(_))),
+                "{email:?}"
+            );
         }
     }
 

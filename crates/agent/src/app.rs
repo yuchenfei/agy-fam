@@ -1,7 +1,7 @@
 use agent::{
     quota::{AgyCliQuotaProvider, ExternalFileQuotaProvider, QuotaProvider},
     scheduler,
-    source::{AgyParser, HermesParser, SourceParser, SourceState},
+    source::{AgyParser, HermesParser, MagpieParser, SourceParser, SourceState},
     Error, Result,
 };
 use chrono::Utc;
@@ -80,6 +80,10 @@ pub struct SetConfig {
     #[arg(long, value_delimiter = ',')]
     hermes_provider: Option<Vec<String>>,
     #[arg(long)]
+    magpie_usage: Option<std::ffi::OsString>,
+    #[arg(long)]
+    magpie_accounts: Option<String>,
+    #[arg(long)]
     device_name: Option<String>,
     #[arg(long)]
     server: Option<String>,
@@ -110,6 +114,10 @@ struct Config {
     hermes_home: Option<PathBuf>,
     #[serde(default)]
     gemini_dir: Option<PathBuf>,
+    #[serde(default)]
+    magpie_usage: Option<PathBuf>,
+    #[serde(default)]
+    magpie_accounts: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,14 +248,25 @@ impl App {
                         .as_ref()
                         .and_then(|config| config.gemini_dir.clone())
                 }),
+            magpie_usage: previous
+                .as_ref()
+                .and_then(|config| config.magpie_usage.clone()),
+            magpie_accounts: previous.map_or_else(Vec::new, |config| config.magpie_accounts),
             scheduled: options.schedule || was_scheduled,
             quota,
             quota_max_age: None,
         };
         let http = Ingest::new(&config)?;
-        http.usage(&config.device, Vec::new())?;
-        self.update_config_schedule(was_scheduled, was_probe, &config)?;
+        let policy = http
+            .usage(&config.device, Vec::new())?
+            .map(clamp_sync_policy);
+        self.update_config_schedule(was_scheduled, was_probe, &config, policy.as_ref())?;
         save(&self.dir.join(CONFIG), &config)?;
+        if let Some(policy) = policy {
+            let mut state = self.load_state()?;
+            state.sync_policy = Some(policy);
+            save(&self.dir.join(STATE), &state)?;
+        }
         println!("Registered device {}", config.device.device_id);
         Ok(())
     }
@@ -287,9 +306,22 @@ impl App {
             validate_hermes_provider(&providers)?;
             config.hermes_provider = providers;
         }
+        if let Some(path) = options.magpie_usage {
+            config.magpie_usage = (!path.is_empty())
+                .then(|| std::path::absolute(path))
+                .transpose()?;
+        }
+        if let Some(accounts) = options.magpie_accounts {
+            config.magpie_accounts = accounts
+                .split(',')
+                .map(str::trim)
+                .filter(|account| !account.is_empty())
+                .map(str::to_ascii_lowercase)
+                .collect();
+        }
         let was_scheduled = config.scheduled;
         config.scheduled = options.schedule.unwrap_or(was_scheduled);
-        self.update_config_schedule(was_scheduled, was_probe, &config)?;
+        self.update_config_schedule(was_scheduled, was_probe, &config, None)?;
         save(&self.dir.join(CONFIG), &config)?;
         println!("Configuration updated");
         Ok(())
@@ -312,12 +344,14 @@ impl App {
         was_scheduled: bool,
         was_probe: bool,
         config: &Config,
+        new_policy: Option<&SyncPolicy>,
     ) -> Result<()> {
         let probe = config.quota.is_some();
-        if config.scheduled && (!was_scheduled || probe != was_probe) {
-            let policy = self.load_state()?.effective_sync_policy();
-            let interval = wake_interval_minutes(policy, probe);
-            if !was_scheduled || interval != wake_interval_minutes(policy, was_probe) {
+        if config.scheduled && (!was_scheduled || probe != was_probe || new_policy.is_some()) {
+            let state = self.load_state()?;
+            let previous = state.effective_sync_policy();
+            let interval = wake_interval_minutes(new_policy.unwrap_or(previous), probe);
+            if !was_scheduled || interval != wake_interval_minutes(previous, was_probe) {
                 self.install_schedule(interval)?;
             }
         } else if !config.scheduled && was_scheduled {
@@ -362,7 +396,7 @@ impl App {
         config.device.agent_version = env!("CARGO_PKG_VERSION").into();
         let mut state = self.load_state()?;
         let mut buckets = Vec::new();
-        for source in self.sources(Some(&config))? {
+        for source in self.sources(Some(&config), &state)? {
             buckets.extend(source.scan(&mut state.sources, config.bucket_seconds)?);
         }
         let can_upload = |bucket: &UsageBucketInput| {
@@ -404,7 +438,7 @@ impl App {
         state.pending.retain(|bucket| !can_upload(bucket));
         if let Some(policy) = sync_policy.map(clamp_sync_policy) {
             let probe = config.quota.is_some();
-            let interval = wake_interval_minutes(policy, probe);
+            let interval = wake_interval_minutes(&policy, probe);
             if config.scheduled
                 && interval != wake_interval_minutes(state.effective_sync_policy(), probe)
             {
@@ -442,7 +476,7 @@ impl App {
             "{} (independent oauth): {pilot_status}",
             HermesParser::SOURCE
         );
-        for source in self.sources(config.as_ref())? {
+        for source in self.sources(config.as_ref(), &state)? {
             let paths = source.paths();
             println!("{}: {} detected", source.name(), paths.len());
             for path in paths {
@@ -457,6 +491,10 @@ impl App {
         let policy = state.effective_sync_policy();
         println!("usage_interval_minutes: {}", policy.usage_interval_minutes);
         println!("quota_interval_minutes: {}", policy.quota_interval_minutes);
+        println!(
+            "google_email: {}",
+            policy.google_email.as_deref().unwrap_or("none")
+        );
         if policy.usage_interval_minutes != policy.quota_interval_minutes
             && config
                 .as_ref()
@@ -524,12 +562,32 @@ impl App {
         }
     }
 
-    fn sources(&self, config: Option<&Config>) -> Result<Vec<Box<dyn SourceParser>>> {
+    fn sources(
+        &self,
+        config: Option<&Config>,
+        state: &State,
+    ) -> Result<Vec<Box<dyn SourceParser>>> {
         let gemini = env_path("ANTIGRAVITY_GEMINI_DIR")
             .or_else(|| config.and_then(|config| config.gemini_dir.clone()))
             .unwrap_or_else(|| self.home.join(".gemini"));
         let [cli, gui] = AgyParser::discover(&gemini);
-        let mut sources: Vec<Box<dyn SourceParser>> = vec![Box::new(cli), Box::new(gui)];
+        let candidates = if let Some(path) = config.and_then(|config| config.magpie_usage.clone()) {
+            vec![path]
+        } else {
+            env_path("XDG_CONFIG_HOME")
+                .into_iter()
+                .chain([self.home.join(".config")])
+                .chain(env_path("APPDATA").filter(|_| self.os == OsKind::Windows))
+                .map(|base| base.join("magpie/usage.jsonl"))
+                .collect()
+        };
+        let magpie = MagpieParser::new(
+            candidates,
+            config.map_or(&[], |config| config.magpie_accounts.as_slice()),
+            state.effective_sync_policy().google_email.as_deref(),
+        );
+        let mut sources: Vec<Box<dyn SourceParser>> =
+            vec![Box::new(cli), Box::new(gui), Box::new(magpie)];
         // TODO: Add Hermes collection for the agy family pool when its mechanism is known.
         let Some(config) = config.filter(|config| config.hermes_pilot) else {
             return Ok(sources);
@@ -604,11 +662,13 @@ impl Config {
 }
 
 impl State {
-    fn effective_sync_policy(&self) -> SyncPolicy {
-        self.sync_policy.unwrap_or(SyncPolicy {
+    fn effective_sync_policy(&self) -> &SyncPolicy {
+        static DEFAULT: SyncPolicy = SyncPolicy {
             usage_interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
             quota_interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
-        })
+            google_email: None,
+        };
+        self.sync_policy.as_ref().unwrap_or(&DEFAULT)
     }
 
     fn queue(&mut self, current: Vec<UsageBucketInput>) {
@@ -661,10 +721,11 @@ fn clamp_sync_policy(policy: SyncPolicy) -> SyncPolicy {
     SyncPolicy {
         usage_interval_minutes: clamp(policy.usage_interval_minutes),
         quota_interval_minutes: clamp(policy.quota_interval_minutes),
+        ..policy
     }
 }
 
-fn wake_interval_minutes(policy: SyncPolicy, probe: bool) -> u32 {
+fn wake_interval_minutes(policy: &SyncPolicy, probe: bool) -> u32 {
     if probe {
         policy
             .usage_interval_minutes
