@@ -12,8 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Deserialize;
 
 use crate::{
-    admin::settings,
-    db::{now, parse_enum},
+    db::{now, parse_enum, settings},
     App, Error,
 };
 

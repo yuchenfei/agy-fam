@@ -119,11 +119,16 @@ pub struct AdminDeviceView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsView {
     pub visibility_mode: VisibilityMode,
+    pub usage_interval_minutes: u32,
+    pub quota_interval_minutes: u32,
+    pub probe_stale_cycles: u32,
     pub probe_stale_minutes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateSettingsRequest {
     pub visibility_mode: Option<VisibilityMode>,
-    pub probe_stale_minutes: Option<u32>,
+    pub usage_interval_minutes: Option<u32>,
+    pub quota_interval_minutes: Option<u32>,
+    pub probe_stale_cycles: Option<u32>,
 }

@@ -7,16 +7,15 @@ use axum::{
 use protocol::{
     AdminDeviceView, AdminMemberView, CreateMemberRequest, CreateMemberResponse,
     ResetLoginResponse, RotateIngestTokenResponse, SettingsView, UpdateMemberRequest,
-    UpdateMemberResponse, UpdateSettingsRequest,
+    UpdateMemberResponse, UpdateSettingsRequest, MAX_PROBE_STALE_CYCLES, MAX_SYNC_INTERVAL_MINUTES,
+    MIN_PROBE_STALE_CYCLES, MIN_SYNC_INTERVAL_MINUTES,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 
 use crate::{
     body,
-    db::{
-        enum_name, insert_member, member_name, member_view, parse_enum, random_token, token_hash,
-    },
+    db::{enum_name, insert_member, member_name, member_view, random_token, settings, token_hash},
     App, Body, Error,
 };
 
@@ -145,20 +144,6 @@ pub(crate) async fn devices(
         .await
 }
 
-pub(crate) fn settings(conn: &Connection) -> rusqlite::Result<SettingsView> {
-    conn.query_row(
-        "SELECT v.value, CAST(p.value AS INTEGER) FROM settings v CROSS JOIN settings p
-         WHERE v.key = 'visibility_mode' AND p.key = 'probe_stale_minutes'",
-        [],
-        |row| {
-            Ok(SettingsView {
-                visibility_mode: parse_enum(row, 0)?,
-                probe_stale_minutes: row.get(1)?,
-            })
-        },
-    )
-}
-
 pub(crate) async fn get_settings(
     State(app): State<App>,
     headers: HeaderMap,
@@ -174,18 +159,75 @@ pub(crate) async fn update_settings(
 ) -> Result<Json<SettingsView>, Error> {
     app.web(&headers, true, |db, _| {
         let request = body(request)?;
-        let tx = db.conn.transaction()?;
-        if let Some(mode) = request.visibility_mode {
-            tx.execute(
-                "UPDATE settings SET value = ?1 WHERE key = 'visibility_mode'",
-                [enum_name(mode)],
-            )?;
+        let tx = db
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = settings(&tx)?;
+        let usage_interval = request
+            .usage_interval_minutes
+            .unwrap_or(current.usage_interval_minutes);
+        let quota_interval = request
+            .quota_interval_minutes
+            .unwrap_or(current.quota_interval_minutes);
+        let stale_cycles = request
+            .probe_stale_cycles
+            .unwrap_or(current.probe_stale_cycles);
+        for (field, value, min, max) in [
+            (
+                "usage_interval_minutes",
+                usage_interval,
+                MIN_SYNC_INTERVAL_MINUTES,
+                MAX_SYNC_INTERVAL_MINUTES,
+            ),
+            (
+                "quota_interval_minutes",
+                quota_interval,
+                MIN_SYNC_INTERVAL_MINUTES,
+                MAX_SYNC_INTERVAL_MINUTES,
+            ),
+            (
+                "probe_stale_cycles",
+                stale_cycles,
+                MIN_PROBE_STALE_CYCLES,
+                MAX_PROBE_STALE_CYCLES,
+            ),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(Error::BadRequest(format!(
+                    "{field} must be between {min} and {max}"
+                )));
+            }
         }
-        if let Some(minutes) = request.probe_stale_minutes {
-            tx.execute(
-                "UPDATE settings SET value = ?1 WHERE key = 'probe_stale_minutes'",
-                [minutes.to_string()],
-            )?;
+        if quota_interval < usage_interval {
+            return Err(Error::BadRequest(
+                "quota_interval_minutes must be at least usage_interval_minutes".into(),
+            ));
+        }
+        for (key, value) in [
+            ("visibility_mode", request.visibility_mode.map(enum_name)),
+            (
+                "usage_interval_minutes",
+                request
+                    .usage_interval_minutes
+                    .map(|value| value.to_string()),
+            ),
+            (
+                "quota_interval_minutes",
+                request
+                    .quota_interval_minutes
+                    .map(|value| value.to_string()),
+            ),
+            (
+                "probe_stale_cycles",
+                request.probe_stale_cycles.map(|value| value.to_string()),
+            ),
+        ] {
+            if let Some(value) = value {
+                tx.execute(
+                    "UPDATE settings SET value = ?2 WHERE key = ?1",
+                    params![key, value],
+                )?;
+            }
         }
         let view = settings(&tx)?;
         tx.commit()?;

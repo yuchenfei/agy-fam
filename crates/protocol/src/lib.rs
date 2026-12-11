@@ -10,6 +10,14 @@ pub use members::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub const MIN_SYNC_INTERVAL_MINUTES: u32 = 3;
+pub const MAX_SYNC_INTERVAL_MINUTES: u32 = 60;
+pub const DEFAULT_SYNC_INTERVAL_MINUTES: u32 = 10;
+
+pub const MIN_PROBE_STALE_CYCLES: u32 = 2;
+pub const MAX_PROBE_STALE_CYCLES: u32 = 10;
+pub const DEFAULT_PROBE_STALE_CYCLES: u32 = 3;
+
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct ErrorResponse {
     pub error: String,

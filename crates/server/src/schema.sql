@@ -56,4 +56,6 @@ CREATE TABLE settings (
 );
 INSERT INTO settings (key, value) VALUES
     ('visibility_mode', 'transparent'),
-    ('probe_stale_minutes', '30');
+    ('usage_interval_minutes', '10'),
+    ('quota_interval_minutes', '10'),
+    ('probe_stale_cycles', '3');

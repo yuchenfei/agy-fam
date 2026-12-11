@@ -14,6 +14,8 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
              enabled INTEGER NOT NULL, created_at INTEGER NOT NULL
          );
          CREATE TABLE devices (id TEXT PRIMARY KEY, member_id INTEGER REFERENCES members(id));
+         CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+         INSERT INTO settings VALUES ('visibility_mode', 'transparent');
          INSERT INTO members VALUES (42, 'Legacy', 'admin', 'legacy-web', 'legacy-ingest', 1, 123);
          INSERT INTO devices VALUES ('legacy-device', 42);",
     )
@@ -67,6 +69,64 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
                 |r| r.get::<_, bool>(0),
             )
             .unwrap());
+    }
+}
+
+#[test]
+fn startup_migrates_legacy_probe_minutes_to_clamped_cycles_once() {
+    for (legacy_minutes, expected_cycles) in [
+        (None, "3"),
+        (Some("0"), "2"),
+        (Some("20"), "2"),
+        (Some("21"), "3"),
+        (Some("41"), "5"),
+        (Some("4294967295"), "10"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let open = || {
+            server::Database::open(
+                &path,
+                server::BootstrapAdmin {
+                    name: "Test Admin".into(),
+                    web_token: None,
+                    ingest_token: None,
+                },
+            )
+            .unwrap()
+        };
+        drop(open());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("DELETE FROM settings WHERE key <> 'visibility_mode'", [])
+            .unwrap();
+        if let Some(minutes) = legacy_minutes {
+            conn.execute(
+                "INSERT INTO settings VALUES ('probe_stale_minutes', ?1)",
+                [minutes],
+            )
+            .unwrap();
+        }
+        let value = |key: &str| {
+            conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        drop(open());
+        assert_eq!(value("usage_interval_minutes"), "10");
+        assert_eq!(value("quota_interval_minutes"), "10");
+        assert_eq!(
+            value("probe_stale_cycles"),
+            expected_cycles,
+            "{legacy_minutes:?}"
+        );
+        conn.execute(
+            "UPDATE settings SET value = '7' WHERE key = 'probe_stale_cycles'",
+            [],
+        )
+        .unwrap();
+        drop(open());
+        assert_eq!(value("probe_stale_cycles"), "7");
     }
 }
 

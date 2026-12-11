@@ -74,6 +74,14 @@ fn ingest_payloads_use_snake_case_and_allow_new_sources() {
 }
 
 #[test]
+fn usage_response_round_trips_sync_policy_when_present() {
+    round_trip::<IngestUsageResponse>(json!({
+        "accepted_buckets": 0,
+        "sync_policy": {"usage_interval_minutes": 5, "quota_interval_minutes": 15}
+    }));
+}
+
+#[test]
 fn usage_accepts_new_sources_zero_counts_and_heartbeat_only_requests() {
     let mut request: IngestUsageRequest = serde_json::from_value(usage_wire()).unwrap();
     let bucket = &mut request.buckets[0];

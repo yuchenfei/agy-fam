@@ -1,7 +1,11 @@
 use std::{collections::HashMap, path::Path, time::Duration};
 
 use chrono::Utc;
-use protocol::{AdminDeviceView, AdminMemberView, MemberIdentity, Role};
+use protocol::{
+    AdminDeviceView, AdminMemberView, MemberIdentity, Role, SettingsView,
+    DEFAULT_PROBE_STALE_CYCLES, DEFAULT_SYNC_INTERVAL_MINUTES, MAX_PROBE_STALE_CYCLES,
+    MIN_PROBE_STALE_CYCLES,
+};
 use rand::Rng;
 use rusqlite::{params, types::Type, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
@@ -108,6 +112,27 @@ pub(crate) fn insert_member(
     )?)
 }
 
+pub(crate) fn settings(conn: &Connection) -> rusqlite::Result<SettingsView> {
+    conn.query_row(
+        "SELECT v.value, CAST(u.value AS INTEGER), CAST(q.value AS INTEGER), CAST(p.value AS INTEGER)
+         FROM settings v CROSS JOIN settings u CROSS JOIN settings q CROSS JOIN settings p
+         WHERE v.key = 'visibility_mode' AND u.key = 'usage_interval_minutes'
+           AND q.key = 'quota_interval_minutes' AND p.key = 'probe_stale_cycles'",
+        [],
+        |row| {
+            let quota_interval_minutes = row.get::<_, u32>(2)?;
+            let probe_stale_cycles = row.get::<_, u32>(3)?;
+            Ok(SettingsView {
+                visibility_mode: parse_enum(row, 0)?,
+                usage_interval_minutes: row.get(1)?,
+                quota_interval_minutes,
+                probe_stale_cycles,
+                probe_stale_minutes: quota_interval_minutes * probe_stale_cycles,
+            })
+        },
+    )
+}
+
 impl Database {
     pub fn open(
         path: impl AsRef<Path>,
@@ -125,7 +150,25 @@ impl Database {
                 tx.execute_batch(include_str!("schema.sql"))?;
                 tx.pragma_update(None, "user_version", 1)?;
             }
-            1 => {}
+            1 => {
+                // Convert the old minute threshold using the historical 10-minute cadence.
+                tx.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES
+                         ('usage_interval_minutes', ?1),
+                         ('quota_interval_minutes', ?1),
+                         ('probe_stale_cycles', COALESCE((
+                             SELECT MAX(?2, MIN(?3, minutes / 10 + (minutes % 10 > 0)))
+                             FROM (SELECT CAST(value AS INTEGER) AS minutes
+                                   FROM settings WHERE key = 'probe_stale_minutes')
+                         ), ?4))",
+                    params![
+                        DEFAULT_SYNC_INTERVAL_MINUTES,
+                        MIN_PROBE_STALE_CYCLES,
+                        MAX_PROBE_STALE_CYCLES,
+                        DEFAULT_PROBE_STALE_CYCLES,
+                    ],
+                )?;
+            }
             _ => return Err(Error::SchemaVersion(version)),
         }
 

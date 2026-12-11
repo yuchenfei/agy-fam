@@ -5,13 +5,13 @@ use axum::{
 };
 use protocol::{
     DeviceMeta, IngestQuotaRequest, IngestQuotaResponse, IngestUsageRequest, IngestUsageResponse,
-    PROTOCOL_VERSION,
+    SyncPolicy, PROTOCOL_VERSION,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{
     body,
-    db::{enum_name, now, token_hash},
+    db::{enum_name, now, settings, token_hash},
     App, Body, Error,
 };
 
@@ -128,8 +128,15 @@ pub(crate) async fn usage(
                     bucket.request_count, bucket.est_cost_usd, ts])?;
             }
         }
+        let config = settings(&tx)?;
         tx.commit()?;
-        Ok(Json(IngestUsageResponse { accepted_buckets: request.buckets.len() }))
+        Ok(Json(IngestUsageResponse {
+            accepted_buckets: request.buckets.len(),
+            sync_policy: Some(SyncPolicy {
+                usage_interval_minutes: config.usage_interval_minutes,
+                quota_interval_minutes: config.quota_interval_minutes,
+            }),
+        }))
     }).await
 }
 

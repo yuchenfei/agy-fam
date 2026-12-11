@@ -761,6 +761,127 @@ async fn settings(server: &TestServer, cookie: &str, patch: Value) -> SettingsVi
 }
 
 #[tokio::test]
+async fn settings_reject_invalid_intervals_and_cycles_without_partial_updates() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let cookie = admin.cookie();
+    let get_settings = || server.web("GET", "/api/v1/admin/settings", cookie, None);
+    let defaults: Value = get_settings().await.ok_json(StatusCode::OK);
+    for (patch, message) in [
+        (
+            json!({"usage_interval_minutes":2}),
+            "usage_interval_minutes must be between 3 and 60",
+        ),
+        (
+            json!({"usage_interval_minutes":61}),
+            "usage_interval_minutes must be between 3 and 60",
+        ),
+        (
+            json!({"quota_interval_minutes":2}),
+            "quota_interval_minutes must be between 3 and 60",
+        ),
+        (
+            json!({"quota_interval_minutes":61}),
+            "quota_interval_minutes must be between 3 and 60",
+        ),
+        (
+            json!({"usage_interval_minutes":11}),
+            "quota_interval_minutes must be at least usage_interval_minutes",
+        ),
+        (
+            json!({"quota_interval_minutes":9}),
+            "quota_interval_minutes must be at least usage_interval_minutes",
+        ),
+        (
+            json!({"usage_interval_minutes":6,"quota_interval_minutes":5}),
+            "quota_interval_minutes must be at least usage_interval_minutes",
+        ),
+        (
+            json!({"probe_stale_cycles":1}),
+            "probe_stale_cycles must be between 2 and 10",
+        ),
+        (
+            json!({"probe_stale_cycles":11}),
+            "probe_stale_cycles must be between 2 and 10",
+        ),
+    ] {
+        let mut patch = patch;
+        patch["visibility_mode"] = json!("anonymous_others");
+        let response: ErrorResponse = server
+            .web("PATCH", "/api/v1/admin/settings", cookie, Some(patch))
+            .await
+            .ok_json(StatusCode::BAD_REQUEST);
+        assert_eq!(response.error, message);
+        assert_eq!(
+            get_settings().await.ok_json::<Value>(StatusCode::OK),
+            defaults
+        );
+    }
+    assert_eq!(
+        defaults,
+        json!({
+            "visibility_mode": "transparent",
+            "usage_interval_minutes": 10,
+            "quota_interval_minutes": 10,
+            "probe_stale_cycles": 3,
+            "probe_stale_minutes": 30
+        })
+    );
+    for (interval, cycles) in [(3, 2), (60, 10)] {
+        let updated = settings(
+            &server,
+            cookie,
+            json!({
+                "usage_interval_minutes": interval,
+                "quota_interval_minutes": interval,
+                "probe_stale_cycles": cycles
+            }),
+        )
+        .await;
+        assert_eq!(updated.probe_stale_minutes, interval * cycles);
+        assert_eq!(
+            get_settings().await.ok_json::<SettingsView>(StatusCode::OK),
+            updated
+        );
+    }
+}
+
+#[tokio::test]
+async fn usage_heartbeat_returns_latest_sync_intervals() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let mut heartbeat = usage("collector", 0);
+    heartbeat["buckets"] = json!([]);
+    for (usage_minutes, quota_minutes, cycles) in [(10, 10, 3), (5, 20, 4)] {
+        if usage_minutes != 10 {
+            settings(
+                &server,
+                admin.cookie(),
+                json!({
+                    "usage_interval_minutes": usage_minutes,
+                    "quota_interval_minutes": quota_minutes,
+                    "probe_stale_cycles": cycles
+                }),
+            )
+            .await;
+        }
+        let response: Value = ingest(&server, "usage", INGEST, heartbeat.clone())
+            .await
+            .ok_json(StatusCode::OK);
+        assert_eq!(
+            response,
+            json!({
+                "accepted_buckets": 0,
+                "sync_policy": {
+                    "usage_interval_minutes": usage_minutes,
+                    "quota_interval_minutes": quota_minutes
+                }
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn quota_selects_latest_snapshot_per_pool_and_uses_configured_heartbeat_threshold() {
     let server = TestServer::new();
     let admin = server.login(WEB).await;
@@ -812,12 +933,24 @@ async fn quota_selects_latest_snapshot_per_pool_and_uses_configured_heartbeat_th
     assert_eq!(gemini.snapshot.remaining_5h_pct, Some(0.0));
     rusqlite::Connection::open(&server.path)
         .unwrap()
-        .execute("UPDATE devices SET last_seen_at = ?1", [now - 120])
+        .execute("UPDATE devices SET last_seen_at = ?1", [now - 25 * 60])
         .unwrap();
     assert!(!summary(&server, cookie).await.probe_status.stale);
-    let config = settings(&server, cookie, json!({"probe_stale_minutes":1})).await;
-    assert_eq!(config.probe_stale_minutes, 1);
-    assert!(summary(&server, cookie).await.probe_status.stale);
+    for (patch, minutes, stale) in [
+        (
+            json!({"usage_interval_minutes":5,"quota_interval_minutes":8}),
+            24,
+            true,
+        ),
+        (json!({"probe_stale_cycles":4}), 32, false),
+        (json!({"quota_interval_minutes":6}), 24, true),
+    ] {
+        let config = settings(&server, cookie, patch).await;
+        assert_eq!(config.probe_stale_minutes, minutes);
+        let probe = summary(&server, cookie).await.probe_status;
+        assert_eq!(probe.stale_after_minutes, minutes);
+        assert_eq!(probe.stale, stale);
+    }
 }
 
 #[tokio::test]

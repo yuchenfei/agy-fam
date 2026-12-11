@@ -38,9 +38,17 @@ pub struct IngestUsageRequest {
     pub buckets: Vec<UsageBucketInput>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPolicy {
+    pub usage_interval_minutes: u32,
+    pub quota_interval_minutes: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IngestUsageResponse {
     pub accepted_buckets: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_policy: Option<SyncPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
