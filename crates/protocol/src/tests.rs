@@ -77,7 +77,7 @@ fn ingest_payloads_use_snake_case_and_allow_new_sources() {
 fn usage_response_round_trips_sync_policy_when_present() {
     round_trip::<IngestUsageResponse>(json!({
         "accepted_buckets": 0,
-        "sync_policy": {"usage_interval_minutes": 5, "quota_interval_minutes": 15}
+        "sync_policy": {"usage_interval_minutes": 10, "quota_interval_minutes": 3}
     }));
 }
 

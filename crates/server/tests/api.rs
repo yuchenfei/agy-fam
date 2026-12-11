@@ -785,18 +785,6 @@ async fn settings_reject_invalid_intervals_and_cycles_without_partial_updates() 
             "quota_interval_minutes must be between 3 and 60",
         ),
         (
-            json!({"usage_interval_minutes":11}),
-            "quota_interval_minutes must be at least usage_interval_minutes",
-        ),
-        (
-            json!({"quota_interval_minutes":9}),
-            "quota_interval_minutes must be at least usage_interval_minutes",
-        ),
-        (
-            json!({"usage_interval_minutes":6,"quota_interval_minutes":5}),
-            "quota_interval_minutes must be at least usage_interval_minutes",
-        ),
-        (
             json!({"probe_stale_cycles":1}),
             "probe_stale_cycles must be between 2 and 10",
         ),
@@ -852,19 +840,35 @@ async fn usage_heartbeat_returns_latest_sync_intervals() {
     let admin = server.login(WEB).await;
     let mut heartbeat = usage("collector", 0);
     heartbeat["buckets"] = json!([]);
-    for (usage_minutes, quota_minutes, cycles) in [(10, 10, 3), (5, 20, 4)] {
-        if usage_minutes != 10 {
-            settings(
-                &server,
-                admin.cookie(),
-                json!({
-                    "usage_interval_minutes": usage_minutes,
-                    "quota_interval_minutes": quota_minutes,
-                    "probe_stale_cycles": cycles
-                }),
-            )
-            .await;
-        }
+    let cookie = admin.cookie();
+    for (usage_minutes, quota_minutes, cycles, patch) in [
+        (10, 10, 3, json!({})),
+        (10, 3, 3, json!({"quota_interval_minutes": 3})),
+        (
+            60,
+            3,
+            2,
+            json!({"usage_interval_minutes": 60, "probe_stale_cycles": 2}),
+        ),
+        (
+            5,
+            20,
+            4,
+            json!({"usage_interval_minutes": 5, "quota_interval_minutes": 20, "probe_stale_cycles": 4}),
+        ),
+    ] {
+        let updated = settings(&server, cookie, patch).await;
+        assert_eq!(updated.usage_interval_minutes, usage_minutes);
+        assert_eq!(updated.quota_interval_minutes, quota_minutes);
+        assert_eq!(updated.probe_stale_cycles, cycles);
+        assert_eq!(updated.probe_stale_minutes, quota_minutes * cycles);
+        assert_eq!(
+            server
+                .web("GET", "/api/v1/admin/settings", cookie, None)
+                .await
+                .ok_json::<SettingsView>(StatusCode::OK),
+            updated
+        );
         let response: Value = ingest(&server, "usage", INGEST, heartbeat.clone())
             .await
             .ok_json(StatusCode::OK);

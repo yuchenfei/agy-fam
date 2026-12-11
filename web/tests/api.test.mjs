@@ -37,11 +37,11 @@ test('a configured-account response is distinguishable from a bad password', asy
 
 const settingsUpdate = {
   visibility_mode: 'anonymous_others',
-  usage_interval_minutes: 3,
-  quota_interval_minutes: 60,
-  probe_stale_cycles: 10,
+  usage_interval_minutes: 10,
+  quota_interval_minutes: 3,
+  probe_stale_cycles: 3,
 }
-const settingsView = { ...settingsUpdate, probe_stale_minutes: 600 }
+const settingsView = { ...settingsUpdate, probe_stale_minutes: 9 }
 
 test('global settings PATCH sends editable fields and receives the computed timeout', async (t) => {
   expectRequest(t, 'PATCH', '/admin/settings', settingsUpdate, Response.json(settingsView))
@@ -51,7 +51,6 @@ test('global settings PATCH sends editable fields and receives the computed time
 for (const [detail, message] of [
   ['usage_interval_minutes must be between 3 and 60', '用量同步周期须为 3–60 分钟'],
   ['quota_interval_minutes must be between 3 and 60', '额度探针周期须为 3–60 分钟'],
-  ['quota_interval_minutes must be at least usage_interval_minutes', '额度探针周期不能短于用量同步周期'],
   ['probe_stale_cycles must be between 2 and 10', '探针离线判定轮数须为 2–10 轮'],
 ]) {
   test(`global settings shows a Chinese validation message for ${detail}`, async (t) => {

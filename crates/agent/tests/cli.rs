@@ -170,7 +170,7 @@ fn sync_clamps_server_policy_before_persisting_it() {
         ("usage", Some((u32::MAX, 0))),
     ]);
     write_config(&config, &server);
-    for expected in [sync_policy(3, 60), sync_policy(60, 60)] {
+    for expected in [sync_policy(3, 60), sync_policy(60, 3)] {
         successful_stdout(run(&config, home.path(), &["sync"]));
         assert_eq!(read_state(&config)["sync_policy"], expected);
     }
@@ -640,6 +640,132 @@ fn sync_updates_the_platform_task_only_when_usage_interval_changes() {
     successful_stdout(scheduler.run(&config, &["config", "set", "schedule=false"]));
     successful_stdout(scheduler.run(&config, &["config", "set", "schedule=true"]));
     scheduler.assert_interval(7);
+    worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_updates_the_probe_task_for_a_shorter_quota_interval() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let scheduler = TestScheduler::new(home.path());
+    let (server, worker) = policy_server(vec![
+        ("usage", None),
+        ("usage", Some((10, 3))),
+        ("usage", Some((15, 3))),
+        ("quota", None),
+    ]);
+    write_config(&config, &server);
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    let state_path = config.join("state.json");
+    let mut state = read_state(&config);
+    let now = chrono::Utc::now();
+    let recent_attempt = now.timestamp() - 60;
+    state["last_quota_attempt"] = recent_attempt.into();
+    fs::write(&state_path, state.to_string()).unwrap();
+    let quota = home.path().join("quota.json");
+    successful_stdout(scheduler.run(
+        &config,
+        &[
+            "config",
+            "set",
+            "--external-quota",
+            quota.to_str().unwrap(),
+            "--schedule",
+            "true",
+        ],
+    ));
+    scheduler.assert_interval(10);
+
+    // The file is absent while the probe is cooling down.
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    scheduler.assert_interval(3);
+    let calls = fs::read(&scheduler.calls).unwrap();
+    let mut state = read_state(&config);
+    assert_eq!(state["last_quota_attempt"], recent_attempt);
+    assert_eq!(state["sync_policy"], sync_policy(10, 3));
+    let status = successful_stdout(scheduler.run(&config, &["status"]));
+    assert!(status.contains("usage_interval_minutes: 10"));
+    assert!(status.contains("quota_interval_minutes: 3"));
+    assert!(status.contains("wake_interval_minutes: 3"));
+
+    state["last_quota_attempt"] = (now.timestamp() - 3 * 60).into();
+    fs::write(&state_path, state.to_string()).unwrap();
+    fs::write(
+        &quota,
+        serde_json::json!({
+            "updatedAt": now.to_rfc3339(),
+            "buckets": {"gemini_5h": {"remainingPct": 75}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    assert_eq!(read_state(&config)["last_quota_sync"], now.timestamp());
+    assert_eq!(fs::read(&scheduler.calls).unwrap(), calls);
+    worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn config_set_reschedules_when_probe_changes_the_wake_interval() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let scheduler = TestScheduler::new(home.path());
+    let (server, worker) = policy_server(vec![("usage", Some((10, 3)))]);
+    write_config(&config, &server);
+    successful_stdout(scheduler.run(&config, &["config", "set", "--schedule", "true"]));
+    scheduler.assert_interval(10);
+    let calls = fs::read(&scheduler.calls).unwrap();
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    scheduler.assert_interval(10);
+    assert_eq!(fs::read(&scheduler.calls).unwrap(), calls);
+
+    successful_stdout(scheduler.run(&config, &["config", "set", "--probe", "true"]));
+    scheduler.assert_interval(3);
+    let calls = fs::read(&scheduler.calls).unwrap();
+    successful_stdout(scheduler.run(
+        &config,
+        &["config", "set", "--probe", "true", "--schedule", "true"],
+    ));
+    assert_eq!(fs::read(&scheduler.calls).unwrap(), calls);
+
+    successful_stdout(scheduler.run(&config, &["config", "set", "--probe", "false"]));
+    scheduler.assert_interval(10);
+    successful_stdout(scheduler.run(&config, &["config", "set", "--schedule", "false"]));
+    let calls = fs::read(&scheduler.calls).unwrap();
+    successful_stdout(scheduler.run(&config, &["config", "set", "--probe", "true"]));
+    assert_eq!(fs::read(&scheduler.calls).unwrap(), calls);
+    assert!(!scheduler.definition.exists());
+    successful_stdout(scheduler.run(&config, &["config", "set", "--schedule", "true"]));
+    scheduler.assert_interval(3);
+    worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn reinitializing_a_scheduled_device_updates_only_a_changed_wake_interval() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    let scheduler = TestScheduler::new(home.path());
+    let (server, worker) = policy_server(vec![
+        ("usage", None),
+        ("usage", Some((10, 3))),
+        ("usage", None),
+        ("usage", None),
+    ]);
+    let init = ["init", "--server", &server, "--token", "synthetic-token"];
+    let initialize =
+        |flags: &[&str]| successful_stdout(scheduler.run(&config, &[&init[..], flags].concat()));
+    initialize(&["--schedule"]);
+    successful_stdout(scheduler.run(&config, &["sync"]));
+    scheduler.assert_interval(10);
+
+    initialize(&["--probe"]);
+    scheduler.assert_interval(3);
+    let calls = fs::read(&scheduler.calls).unwrap();
+    initialize(&["--probe", "--schedule"]);
+    assert_eq!(fs::read(&scheduler.calls).unwrap(), calls);
     worker.join().unwrap();
 }
 

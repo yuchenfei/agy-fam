@@ -215,6 +215,8 @@ impl App {
         } else {
             Some(QuotaConfig::Agy(agy_command(options.agy_command)?))
         };
+        let was_scheduled = previous.as_ref().is_some_and(|old| old.scheduled);
+        let was_probe = previous.as_ref().is_some_and(|old| old.quota.is_some());
         let config = Config {
             server,
             token: token.to_owned(),
@@ -238,20 +240,14 @@ impl App {
                         .as_ref()
                         .and_then(|config| config.gemini_dir.clone())
                 }),
-            scheduled: options.schedule || previous.is_some_and(|old| old.scheduled),
+            scheduled: options.schedule || was_scheduled,
             quota,
             quota_max_age: None,
         };
         let http = Ingest::new(&config)?;
         http.usage(&config.device, Vec::new())?;
+        self.update_config_schedule(was_scheduled, was_probe, &config)?;
         save(&self.dir.join(CONFIG), &config)?;
-        if options.schedule {
-            self.install_schedule(
-                self.load_state()?
-                    .effective_sync_policy()
-                    .usage_interval_minutes,
-            )?;
-        }
         println!("Registered device {}", config.device.device_id);
         Ok(())
     }
@@ -266,6 +262,7 @@ impl App {
     pub fn config_set(&self, options: SetConfig) -> Result<()> {
         let _lock = self.lock()?;
         let mut config = self.load_config()?;
+        let was_probe = config.quota.is_some();
         if let Some(url) = &options.server {
             config.server = server_url(url)?.to_string();
         }
@@ -290,18 +287,9 @@ impl App {
             validate_hermes_provider(&providers)?;
             config.hermes_provider = providers;
         }
-        if let Some(scheduled) = options.schedule.filter(|value| *value != config.scheduled) {
-            if scheduled {
-                self.install_schedule(
-                    self.load_state()?
-                        .effective_sync_policy()
-                        .usage_interval_minutes,
-                )?;
-            } else {
-                scheduler::uninstall(self.os, &self.home)?;
-            }
-            config.scheduled = scheduled;
-        }
+        let was_scheduled = config.scheduled;
+        config.scheduled = options.schedule.unwrap_or(was_scheduled);
+        self.update_config_schedule(was_scheduled, was_probe, &config)?;
         save(&self.dir.join(CONFIG), &config)?;
         println!("Configuration updated");
         Ok(())
@@ -317,6 +305,25 @@ impl App {
 
     fn load_state(&self) -> Result<State> {
         Ok(read_optional(&self.dir.join(STATE))?.unwrap_or_default())
+    }
+
+    fn update_config_schedule(
+        &self,
+        was_scheduled: bool,
+        was_probe: bool,
+        config: &Config,
+    ) -> Result<()> {
+        let probe = config.quota.is_some();
+        if config.scheduled && (!was_scheduled || probe != was_probe) {
+            let policy = self.load_state()?.effective_sync_policy();
+            let interval = wake_interval_minutes(policy, probe);
+            if !was_scheduled || interval != wake_interval_minutes(policy, was_probe) {
+                self.install_schedule(interval)?;
+            }
+        } else if !config.scheduled && was_scheduled {
+            scheduler::uninstall(self.os, &self.home)?;
+        }
+        Ok(())
     }
 
     fn install_schedule(&self, interval_minutes: u32) -> Result<()> {
@@ -396,8 +403,10 @@ impl App {
         }
         state.pending.retain(|bucket| !can_upload(bucket));
         if let Some(policy) = sync_policy.map(clamp_sync_policy) {
-            let interval = policy.usage_interval_minutes;
-            if config.scheduled && interval != state.effective_sync_policy().usage_interval_minutes
+            let probe = config.quota.is_some();
+            let interval = wake_interval_minutes(policy, probe);
+            if config.scheduled
+                && interval != wake_interval_minutes(state.effective_sync_policy(), probe)
             {
                 self.install_schedule(interval)?;
             }
@@ -448,6 +457,16 @@ impl App {
         let policy = state.effective_sync_policy();
         println!("usage_interval_minutes: {}", policy.usage_interval_minutes);
         println!("quota_interval_minutes: {}", policy.quota_interval_minutes);
+        if policy.usage_interval_minutes != policy.quota_interval_minutes
+            && config
+                .as_ref()
+                .is_some_and(|config| config.scheduled && config.quota.is_some())
+        {
+            println!(
+                "wake_interval_minutes: {}",
+                wake_interval_minutes(policy, true)
+            );
+        }
         println!("Last usage sync: {}", display_time(state.last_usage_sync));
         println!("Last quota sync: {}", display_time(state.last_quota_sync));
         println!("Pending usage buckets: {}", state.pending.len());
@@ -639,10 +658,19 @@ fn bucket_key(bucket: &UsageBucketInput) -> (String, String, i64) {
 
 fn clamp_sync_policy(policy: SyncPolicy) -> SyncPolicy {
     let clamp = |minutes: u32| minutes.clamp(MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES);
-    let usage_interval_minutes = clamp(policy.usage_interval_minutes);
     SyncPolicy {
-        usage_interval_minutes,
-        quota_interval_minutes: clamp(policy.quota_interval_minutes).max(usage_interval_minutes),
+        usage_interval_minutes: clamp(policy.usage_interval_minutes),
+        quota_interval_minutes: clamp(policy.quota_interval_minutes),
+    }
+}
+
+fn wake_interval_minutes(policy: SyncPolicy, probe: bool) -> u32 {
+    if probe {
+        policy
+            .usage_interval_minutes
+            .min(policy.quota_interval_minutes)
+    } else {
+        policy.usage_interval_minutes
     }
 }
 

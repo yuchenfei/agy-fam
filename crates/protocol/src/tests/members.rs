@@ -74,15 +74,15 @@ fn settings_payloads_preserve_visibility_names_and_allow_partial_updates() {
     );
     round_trip::<SettingsView>(json!({
         "visibility_mode": "transparent",
-        "usage_interval_minutes": 5,
-        "quota_interval_minutes": 15,
+        "usage_interval_minutes": 10,
+        "quota_interval_minutes": 3,
         "probe_stale_cycles": 3,
-        "probe_stale_minutes": 45
+        "probe_stale_minutes": 9
     }));
     round_trip::<UpdateSettingsRequest>(json!({
         "visibility_mode": "anonymous_others",
-        "usage_interval_minutes": 5,
-        "quota_interval_minutes": 15,
+        "usage_interval_minutes": 10,
+        "quota_interval_minutes": 3,
         "probe_stale_cycles": 3
     }));
     let partial: UpdateSettingsRequest =

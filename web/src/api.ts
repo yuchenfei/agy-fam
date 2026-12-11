@@ -82,7 +82,6 @@ const errorLabels = new Map([
   ['member name must not be blank', '显示名不能为空'],
   ['usage_interval_minutes must be between 3 and 60', '用量同步周期须为 3–60 分钟'],
   ['quota_interval_minutes must be between 3 and 60', '额度探针周期须为 3–60 分钟'],
-  ['quota_interval_minutes must be at least usage_interval_minutes', '额度探针周期不能短于用量同步周期'],
   ['probe_stale_cycles must be between 2 and 10', '探针离线判定轮数须为 2–10 轮'],
   ['administrator role required', '需要管理员权限'],
   ['internal server error', '服务端发生错误，请重试'],

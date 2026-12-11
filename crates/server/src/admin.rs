@@ -198,11 +198,6 @@ pub(crate) async fn update_settings(
                 )));
             }
         }
-        if quota_interval < usage_interval {
-            return Err(Error::BadRequest(
-                "quota_interval_minutes must be at least usage_interval_minutes".into(),
-            ));
-        }
         for (key, value) in [
             ("visibility_mode", request.visibility_mode.map(enum_name)),
             (

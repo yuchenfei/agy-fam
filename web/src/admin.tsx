@@ -70,8 +70,6 @@ function GlobalSettingsForm({ current, onSaved, expired }: {
   const usageMinutes = Number(usage)
   const quotaMinutes = Number(quota)
   const staleCycles = Number(cycles)
-  const quotaMin = Number.isInteger(usageMinutes) && usageMinutes <= intervalMax
-    ? Math.max(intervalMin, usageMinutes) : intervalMin
   const canPreview = Number.isInteger(quotaMinutes) && quotaMinutes >= intervalMin && quotaMinutes <= intervalMax
     && Number.isInteger(staleCycles) && staleCycles >= cyclesMin && staleCycles <= cyclesMax
 
@@ -94,10 +92,10 @@ function GlobalSettingsForm({ current, onSaved, expired }: {
       </label>
       <div>
         <label>额度探针周期（分钟）
-          <input type="number" name="quota_interval_minutes" min={quotaMin} max={intervalMax} step={1}
+          <input type="number" name="quota_interval_minutes" min={intervalMin} max={intervalMax} step={1}
             value={quota} onChange={(event) => setQuota(event.currentTarget.value)} aria-describedby="quota-interval-hint" required />
         </label>
-        <p id="quota-interval-hint" className="muted">须大于或等于用量同步周期</p>
+        <p id="quota-interval-hint" className="muted">两种周期均可独立设为 3–60 分钟。探针设备按两者中的较短周期唤醒。</p>
       </div>
       <div>
         <label>探针离线判定轮数
