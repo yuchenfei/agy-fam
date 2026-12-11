@@ -265,7 +265,13 @@ impl App {
         let policy = http
             .usage(&config.device, Vec::new())?
             .map(clamp_sync_policy);
-        self.update_config_schedule(was_scheduled, was_probe, &config, policy.as_ref())?;
+        self.update_config_schedule(
+            was_scheduled,
+            was_probe,
+            &config,
+            policy.as_ref(),
+            options.schedule,
+        )?;
         save(&self.dir.join(CONFIG), &config)?;
         if let Some(policy) = policy {
             let mut state = self.load_state()?;
@@ -331,7 +337,13 @@ impl App {
         }
         let was_scheduled = config.scheduled;
         config.scheduled = options.schedule.unwrap_or(was_scheduled);
-        self.update_config_schedule(was_scheduled, was_probe, &config, None)?;
+        self.update_config_schedule(
+            was_scheduled,
+            was_probe,
+            &config,
+            None,
+            options.schedule == Some(true),
+        )?;
         save(&self.dir.join(CONFIG), &config)?;
         println!("Configuration updated");
         Ok(())
@@ -355,13 +367,18 @@ impl App {
         was_probe: bool,
         config: &Config,
         new_policy: Option<&SyncPolicy>,
+        schedule_requested: bool,
     ) -> Result<()> {
         let probe = config.quota.is_some();
-        if config.scheduled && (!was_scheduled || probe != was_probe || new_policy.is_some()) {
+        // An explicit request can replace a legacy Windows task after an upgrade.
+        let refresh = self.os == OsKind::Windows && schedule_requested;
+        if config.scheduled
+            && (refresh || !was_scheduled || probe != was_probe || new_policy.is_some())
+        {
             let state = self.load_state()?;
             let previous = state.effective_sync_policy();
             let interval = wake_interval_minutes(new_policy.unwrap_or(previous), probe);
-            if !was_scheduled || interval != wake_interval_minutes(previous, was_probe) {
+            if refresh || !was_scheduled || interval != wake_interval_minutes(previous, was_probe) {
                 self.install_schedule(interval)?;
             }
         } else if !config.scheduled && was_scheduled {

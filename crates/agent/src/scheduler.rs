@@ -2,7 +2,8 @@ use crate::{Error, Result};
 use protocol::{OsKind, DEFAULT_SYNC_INTERVAL_MINUTES};
 use std::{
     fs,
-    io::ErrorKind,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -47,30 +48,178 @@ fn systemd_with_interval(exe: &str, config_dir: &str, interval_minutes: u32) -> 
     (service, timer)
 }
 
-pub fn schtasks(exe: &str, config_dir: &str) -> Vec<String> {
-    schtasks_with_interval(exe, config_dir, INTERVAL_MINUTES)
+#[cfg(windows)]
+fn windows_local_app_data(_home: &Path) -> Result<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr, slice};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+    };
+
+    let mut path = ptr::null_mut();
+    // The null token selects the current user. Free the returned allocation
+    // even if the API reports an error.
+    unsafe {
+        let status = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut path);
+        if status < 0 || path.is_null() {
+            CoTaskMemFree(path.cast());
+            return Err(std::io::Error::other(format!(
+                "could not resolve Windows LocalAppData (HRESULT {status:#010x})"
+            ))
+            .into());
+        }
+        let mut length = 0;
+        while *path.add(length) != 0 {
+            length += 1;
+        }
+        let directory = OsString::from_wide(slice::from_raw_parts(path, length));
+        CoTaskMemFree(path.cast());
+        Ok(PathBuf::from(directory))
+    }
 }
 
-fn schtasks_with_interval(exe: &str, config_dir: &str, interval_minutes: u32) -> Vec<String> {
-    fn quote(arg: &str) -> String {
-        let mut argument = String::from("\"");
-        let mut slashes = 0;
-        for ch in arg.chars() {
-            if ch == '\\' {
-                slashes += 1;
-                continue;
-            }
-            argument.extend(std::iter::repeat_n(
-                '\\',
-                if ch == '"' { slashes * 2 + 1 } else { slashes },
-            ));
-            argument.push(ch);
-            slashes = 0;
-        }
-        argument.extend(std::iter::repeat_n('\\', slashes * 2));
-        argument.push('"');
-        argument
+#[cfg(not(windows))]
+fn windows_local_app_data(home: &Path) -> Result<PathBuf> {
+    Ok(home.join("AppData/Local"))
+}
+
+fn lock_windows_scheduler(home: &Path) -> Result<(PathBuf, fs::File)> {
+    let directory = windows_local_app_data(home)?.join("agy-fam/scheduler");
+    fs::create_dir_all(&directory)?;
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".lock"))?;
+    lock.lock()?;
+    Ok((directory, lock))
+}
+
+fn install_windows_task(
+    home: &Path,
+    executable: &str,
+    config: &str,
+    interval_minutes: u32,
+) -> Result<()> {
+    let (directory, _lock) = lock_windows_scheduler(home)?;
+    let source = windows_sync_script(executable, config)?;
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let script = directory.join(format!("scheduled-sync-{:016x}.js", hasher.finish()));
+    let path = script
+        .to_str()
+        .ok_or(Error::Invalid("scheduler requires UTF-8 paths"))?;
+    if path.contains('%') {
+        return Err(Error::Invalid(
+            "Windows scheduled launcher path cannot contain '%' because Task Scheduler expands environment variables",
+        ));
     }
+    let args = schtasks_with_interval(path, interval_minutes);
+    // The BOM selects Unicode in Windows Script Host. Each launcher stays immutable
+    // so a failed registration leaves the current task's command intact.
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+    let created = match fs::read(&script) {
+        Ok(existing) if existing == bytes => false,
+        Ok(_) => {
+            return Err(Error::Invalid(
+                "unexpected Windows scheduler launcher content",
+            ))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+            file.write_all(&bytes)?;
+            file.persist_noclobber(&script).map_err(|err| err.error)?;
+            true
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let result = run(
+        "schtasks.exe",
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    if result.is_err() && created {
+        remove_file(&script)?;
+    }
+    result
+}
+
+fn uninstall_windows_task(home: &Path) -> Result<()> {
+    let (directory, _lock) = lock_windows_scheduler(home)?;
+    if is_registered("schtasks.exe", &["/Query", "/TN", "agy-agent"])? {
+        run("schtasks.exe", &["/Delete", "/TN", "agy-agent", "/F"])?;
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("scheduled-sync-") && name.ends_with(".js") {
+                remove_file(&entry.path())?;
+            }
+        }
+        return Ok(());
+    }
+    // A targeted query also fails when Task Scheduler cannot be reached.
+    let output = scheduler_command("schtasks.exe")
+        .args(["/Query", "/FO", "CSV", "/NH"])
+        .output()?;
+    if !output.status.success() || windows_task_list_contains_agent(&output.stdout) {
+        return Err(Error::Invalid("could not query Windows scheduled task"));
+    }
+    Ok(())
+}
+
+fn windows_task_list_contains_agent(output: &[u8]) -> bool {
+    output.split(|byte| *byte == b'\n').any(|line| {
+        let task = line.split(|byte| *byte == b',').next().unwrap_or_default();
+        task.eq_ignore_ascii_case(br#""\agy-agent""#)
+            || task.eq_ignore_ascii_case(br#""agy-agent""#)
+    })
+}
+
+fn windows_quote(arg: &str) -> String {
+    let mut argument = String::from("\"");
+    let mut slashes = 0;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            slashes += 1;
+            continue;
+        }
+        argument.extend(std::iter::repeat_n(
+            '\\',
+            if ch == '"' { slashes * 2 + 1 } else { slashes },
+        ));
+        argument.push(ch);
+        slashes = 0;
+    }
+    argument.extend(std::iter::repeat_n('\\', slashes * 2));
+    argument.push('"');
+    argument
+}
+
+fn windows_sync_script(exe: &str, config_dir: &str) -> Result<String> {
+    let command = format!(
+        "{} --config-dir {} sync",
+        windows_quote(exe),
+        windows_quote(config_dir)
+    );
+    let literal = serde_json::to_string(&command)?
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    // Run expands environment variables. A process-local variable keeps literal
+    // percent signs in the command from being interpreted as variables.
+    Ok(format!(
+        "var shell = new ActiveXObject('WScript.Shell');\n\
+         var env = shell.Environment('Process');\n\
+         env('AGY_FAM_SYNC_COMMAND') = {literal};\n\
+         WScript.Quit(shell.Run('%AGY_FAM_SYNC_COMMAND%', 0, true));\n"
+    ))
+}
+
+pub fn schtasks(script: &str) -> Vec<String> {
+    schtasks_with_interval(script, INTERVAL_MINUTES)
+}
+
+fn schtasks_with_interval(script: &str, interval_minutes: u32) -> Vec<String> {
     [
         "/Create",
         "/SC",
@@ -80,7 +229,7 @@ fn schtasks_with_interval(exe: &str, config_dir: &str, interval_minutes: u32) ->
         "/TN",
         "agy-agent",
         "/TR",
-        &format!("{} --config-dir {} sync", quote(exe), quote(config_dir)),
+        &format!("wscript.exe //B //NoLogo {}", windows_quote(script)),
         "/IT",
         "/F",
     ]
@@ -133,13 +282,7 @@ pub fn install_with_interval(
                 &["--user", "enable", "--now", "agy-agent.timer"],
             )
         }
-        OsKind::Windows => {
-            let args = schtasks_with_interval(&executable, &config, interval_minutes);
-            run(
-                "schtasks.exe",
-                &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-        }
+        OsKind::Windows => install_windows_task(home, &executable, &config, interval_minutes),
     }
 }
 
@@ -166,12 +309,7 @@ pub fn uninstall(os: OsKind, home: &Path) -> Result<()> {
             remove_file(&directory.join("agy-agent.service"))?;
             run("systemctl", &["--user", "daemon-reload"])
         }
-        OsKind::Windows => {
-            if is_registered("schtasks.exe", &["/Query", "/TN", "agy-agent"])? {
-                run("schtasks.exe", &["/Delete", "/TN", "agy-agent", "/F"])?;
-            }
-            Ok(())
-        }
+        OsKind::Windows => uninstall_windows_task(home),
     }
 }
 
@@ -195,7 +333,7 @@ fn launchd_domain() -> Result<String> {
 }
 
 fn is_registered(program: &str, args: &[&str]) -> Result<bool> {
-    Ok(Command::new(program)
+    Ok(scheduler_command(program)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -203,8 +341,21 @@ fn is_registered(program: &str, args: &[&str]) -> Result<bool> {
         .success())
 }
 
+fn scheduler_command(program: &str) -> Command {
+    let command = Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 fn run(program: &str, args: &[&str]) -> Result<()> {
-    if Command::new(program).args(args).status()?.success() {
+    if scheduler_command(program).args(args).status()?.success() {
         Ok(())
     } else {
         Err(Error::Invalid("system scheduler command failed"))
@@ -224,6 +375,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_launcher_preserves_the_sync_command_and_waits_for_its_exit() {
+        let exe = r"C:\Program Files\agy-agent.exe";
+        let config = r"C:\Usage Data\用量 %LOCALAPPDATA%\";
+        let script = windows_sync_script(exe, config).unwrap();
+        let literal = script
+            .lines()
+            .find_map(|line| line.strip_prefix("env('AGY_FAM_SYNC_COMMAND') = "))
+            .unwrap()
+            .trim_end_matches(';');
+        let command: String = serde_json::from_str(literal).unwrap();
+        assert_eq!(
+            command,
+            r#""C:\Program Files\agy-agent.exe" --config-dir "C:\Usage Data\用量 %LOCALAPPDATA%\\" sync"#
+        );
+        assert!(script.contains("WScript.Quit(shell.Run('%AGY_FAM_SYNC_COMMAND%', 0, true))"));
+    }
+
+    #[test]
+    fn windows_task_listing_only_matches_the_agent_in_the_root_folder() {
+        assert!(windows_task_list_contains_agent(
+            b"\"\\Other\",\"N/A\",\"Ready\"\r\n\"\\Agy-Agent\",\"N/A\",\"Ready\"\r\n"
+        ));
+        assert!(!windows_task_list_contains_agent(
+            b"\"\\Other\\agy-agent\",\"N/A\",\"Ready\"\r\n"
+        ));
+    }
+
+    #[test]
     fn renders_custom_interval_for_every_platform() {
         let plist = launchd_with_interval("agy-agent", "collector", 5);
         assert!(plist.contains("<key>StartInterval</key><integer>300</integer>"));
@@ -231,7 +410,7 @@ mod tests {
         let (_, timer) = systemd_with_interval("agy-agent", "collector", 5);
         assert!(timer.contains("OnUnitInactiveSec=5min"));
 
-        let args = schtasks_with_interval("agy-agent", "collector", 5);
+        let args = schtasks_with_interval(r"C:\Collector\scheduled-sync.js", 5);
         assert!(args
             .windows(4)
             .any(|args| args == ["/SC", "MINUTE", "/MO", "5"]));

@@ -19,3 +19,6 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }

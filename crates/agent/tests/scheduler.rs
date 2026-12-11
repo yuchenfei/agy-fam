@@ -17,13 +17,14 @@ fn systemd_quotes_arguments_and_escapes_specifiers() {
 }
 
 #[test]
-fn windows_quotes_task_path_and_uses_minutes() {
-    let args = schtasks(r"C:\Example Folder\agy-agent.exe", r"C:\Example Data");
+fn windows_uses_a_windowless_task_host_and_minutes() {
+    let args = schtasks(r"C:\Example Data\scheduled-sync.js");
     let task = args.iter().position(|arg| arg == "/TR").unwrap();
     assert_eq!(
         args[task + 1],
-        "\"C:\\Example Folder\\agy-agent.exe\" --config-dir \"C:\\Example Data\" sync"
+        r#"wscript.exe //B //NoLogo "C:\Example Data\scheduled-sync.js""#
     );
+    assert!(args.iter().any(|arg| arg == "/IT"));
     let interval = args.iter().position(|arg| arg == "/MO").unwrap();
     assert_eq!(args[interval + 1], INTERVAL_MINUTES.to_string());
 }
