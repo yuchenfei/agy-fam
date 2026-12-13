@@ -23,4 +23,5 @@
 ## Next: Deployment & Phase 3
 
 - Deploy container to Unraid (`docker-compose.yml`), place 3-OS agent binaries into `/data/binaries`, expose via Cloudflare Tunnel, and run `agy-agent init --probe --schedule` on the Ubuntu VM.
-- Phase 3 (optional): historical trend charts, burn-rate runway forecast, low-quota / stale-probe notifications.
+- For the “我的明细” chart implementation, API visibility rules, zoom aggregation and quota regression tests, follow the [dashboard chart spec](specs/dashboard-charts.md) (pending review).
+- Phase 3 (optional): burn-rate runway forecast, low-quota / stale-probe notifications.

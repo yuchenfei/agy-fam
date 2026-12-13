@@ -7,6 +7,9 @@ web/node_modules/
 web/dist/
 web/.vite/
 
+# Local Open Artifacts previews and comments
+/artifacts/
+
 # Local runtime data & secrets
 /data/
 *.db
