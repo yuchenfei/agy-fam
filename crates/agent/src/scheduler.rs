@@ -140,22 +140,34 @@ fn install_windows_task(
     );
     if result.is_err() && created {
         remove_file(&script)?;
+    } else if result.is_ok() {
+        // Best-effort cleanup so an in-use old launcher never fails a succeeded registration.
+        let _ = remove_windows_sync_scripts(&directory, Some(&script));
     }
     result
+}
+
+fn remove_windows_sync_scripts(directory: &Path, keep: Option<&Path>) -> Result<()> {
+    let keep_name = keep.and_then(Path::file_name);
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if keep_name == Some(name.as_os_str()) {
+            continue;
+        }
+        let text = name.to_string_lossy();
+        if text.starts_with("scheduled-sync-") && text.ends_with(".js") {
+            remove_file(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn uninstall_windows_task(home: &Path) -> Result<()> {
     let (directory, _lock) = lock_windows_scheduler(home)?;
     if is_registered("schtasks.exe", &["/Query", "/TN", "agy-agent"])? {
         run("schtasks.exe", &["/Delete", "/TN", "agy-agent", "/F"])?;
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("scheduled-sync-") && name.ends_with(".js") {
-                remove_file(&entry.path())?;
-            }
-        }
+        remove_windows_sync_scripts(&directory, None)?;
         return Ok(());
     }
     // A targeted query also fails when Task Scheduler cannot be reached.
@@ -400,6 +412,26 @@ mod tests {
         assert!(!windows_task_list_contains_agent(
             b"\"\\Other\\agy-agent\",\"N/A\",\"Ready\"\r\n"
         ));
+    }
+
+    #[test]
+    fn removes_stale_windows_launchers_while_keeping_active_and_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("scheduled-sync-new.js");
+        let stale = dir.path().join("scheduled-sync-old.js");
+        let lock = dir.path().join(".lock");
+        fs::write(&active, b"new").unwrap();
+        fs::write(&stale, b"old").unwrap();
+        fs::write(&lock, b"").unwrap();
+
+        remove_windows_sync_scripts(dir.path(), Some(&active)).unwrap();
+        assert!(active.exists());
+        assert!(!stale.exists());
+        assert!(lock.exists());
+
+        remove_windows_sync_scripts(dir.path(), None).unwrap();
+        assert!(!active.exists());
+        assert!(lock.exists());
     }
 
     #[test]

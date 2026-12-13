@@ -86,7 +86,14 @@ impl QuotaProvider for AgyCliQuotaProvider {
         } else {
             self.command.clone()
         };
-        let mut child = Command::new(command)
+        let mut command = Command::new(command);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
             .args(["usage", "--json"])
             .current_dir(dir.path())
             .stdin(Stdio::null())
