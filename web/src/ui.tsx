@@ -75,16 +75,35 @@ export function useResource<T>(load: (signal: AbortSignal) => Promise<T>, expire
       } catch (error) {
         if (controller.signal.aborted) return
         if (error instanceof ApiError && error.status === 401) expired()
-        else setResult({ load, revision, error: message(error) })
+        else
+          setResult((prev) =>
+            prev && prev.load === load && prev.revision === revision && prev.data !== undefined
+              ? { ...prev, error: message(error) }
+              : { load, revision, error: message(error) },
+          )
       } finally {
         pending = false
       }
     }
     void refresh()
-    const timer = refreshMs === undefined ? undefined : window.setInterval(refresh, refreshMs)
+    const timer =
+      refreshMs === undefined
+        ? undefined
+        : window.setInterval(() => {
+            if (typeof document === 'undefined' || !document.hidden) void refresh()
+          }, refreshMs)
+    function onVisible() {
+      if (typeof document !== 'undefined' && !document.hidden) void refresh()
+    }
+    if (refreshMs !== undefined && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisible)
+    }
     return () => {
       controller.abort()
       window.clearInterval(timer)
+      if (refreshMs !== undefined && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisible)
+      }
     }
   }, [load, expired, revision, refreshMs])
   const current = result?.load === load && result.revision === revision ? result : undefined

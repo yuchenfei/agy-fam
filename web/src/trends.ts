@@ -78,7 +78,14 @@ export function aggregate(rows: Row[], start: number, end: number, width: number
 }
 
 type Sample = { at: number; value: number | null; reset: number | null }
-export function quota(samples: Sample[], start: number, end: number, width: number, period: number) {
+export function quota(
+  samples: Sample[],
+  start: number,
+  end: number,
+  width: number,
+  period: number,
+  gapLimit = period * 2.5,
+) {
   const bins = Array.from({ length: Math.ceil((end - start) / width) }, () => ({
     first: Infinity,
     last: -Infinity,
@@ -100,8 +107,10 @@ export function quota(samples: Sample[], start: number, end: number, width: numb
       b = samples[n]
     const dt = b.at - a.at
     const resetAt = a.reset !== null && a.reset > a.at && a.reset <= b.at ? a.reset : null
-    const reset = resetAt !== null || (a.value !== null && b.value !== null && b.value > a.value)
-    const gap = dt > period * 2.5 || a.value === null || b.value === null
+    const sameWindow = a.reset !== null && b.reset !== null && a.reset === b.reset
+    const reset =
+      resetAt !== null || (!sameWindow && a.value !== null && b.value !== null && b.value - a.value > 5)
+    const gap = dt > gapLimit || a.value === null || b.value === null
     if (reset && (resetAt ?? b.at) >= start && (resetAt ?? b.at) <= end) {
       resets.add(b.at)
       bins[locate(resetAt ?? b.at)].reset = true
@@ -116,7 +125,7 @@ export function quota(samples: Sample[], start: number, end: number, width: numb
       bins[i].first = Math.min(bins[i].first, Math.max(left, a.at))
       bins[i].last = Math.min(end, left + width, b.at)
       bins[i].covered += overlap
-      bins[i].used = (bins[i].used ?? 0) + ((a.value - b.value) * overlap) / dt
+      bins[i].used = (bins[i].used ?? 0) + (Math.max(0, a.value - b.value) * overlap) / dt
     }
   }
   const usageLine: [number, number | null][] = []
@@ -124,14 +133,16 @@ export function quota(samples: Sample[], start: number, end: number, width: numb
   for (const [i, bin] of bins.entries()) {
     const left = start + i * width
     const right = Math.min(end, left + width)
-    // Both buckets may have valid estimates even when no observation pair covers their boundary.
+    // Break between adjacent valid buckets only when an actual gap straddles their boundary.
     const prev = bins[i - 1]
-    if (prev && prev.used !== null && bin.used !== null && prev.last < bin.first) usageLine.push([left, null])
+    if (prev && prev.used !== null && bin.used !== null && bin.first - prev.last > gapLimit) {
+      usageLine.push([left, null])
+    }
     usageLine.push([(left + right) / 2, bin.used])
     while (cursor < samples.length && (samples[cursor].at < right || (right === end && samples[cursor].at === end)))
       cursor++
     bin.sample = samples[cursor - 1]
-    if (bin.sample?.value == null || right - bin.sample.at > 2.5 * period) bin.gap = true
+    if (bin.sample?.value == null || right - bin.sample.at > gapLimit) bin.gap = true
   }
   return { bins, line, usageLine, resets, latest: samples.at(-1) }
 }

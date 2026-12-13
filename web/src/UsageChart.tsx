@@ -20,9 +20,9 @@ type Props = {
   left: number
   right: number
   index: number
-  cursor: number | null
   move: (mid: number, size: number) => void
   setCursor: (offset: number, tapY?: number) => void
+  onHover: (hover: { x: number; y: number } | null) => void
 }
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 })
@@ -173,10 +173,17 @@ export default function UsageChart(props: Props) {
       return Math.abs(a - b) || 0
     }
     function inspect(e: PointerEvent) {
-      const { left, right, width, index, setCursor } = latest.current
-      const offset = left + Math.min(1, Math.max(0, fraction(e.clientX))) * (right - left)
-      if (e.pointerType === 'touch') setCursor(offset, e.clientY)
-      else if (Math.floor(offset / width) !== index || e.type === 'pointerdown') setCursor(offset)
+      const { left, right, width, index, setCursor, onHover } = latest.current
+      const rect = el.getBoundingClientRect()
+      const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / el.clientWidth))
+      const offset = left + frac * (right - left)
+      const bucket = Math.floor(offset / width)
+      const snapped = (bucket + 0.5) * width
+      if (e.pointerType === 'touch') setCursor(snapped, e.clientY)
+      else {
+        onHover({ x: frac, y: e.clientY - rect.top })
+        if (bucket !== index || e.type === 'pointerdown') setCursor(snapped)
+      }
     }
     function motion(e: PointerEvent) {
       if (pointers.has(e.pointerId)) pointers.set(e.pointerId, e.clientX)
@@ -185,6 +192,7 @@ export default function UsageChart(props: Props) {
         const dy = Math.abs(e.clientY - drag.y)
         if (Math.max(dx, dy) < 6) return
         moved = true
+        latest.current.onHover(null)
         if (dy > dx && e.pointerType === 'touch') {
           drag = undefined
           return
@@ -199,6 +207,9 @@ export default function UsageChart(props: Props) {
       pointers.delete(e.pointerId)
       drag = undefined
     }
+    function leave() {
+      latest.current.onHover(null)
+    }
     function wheel(e: WheelEvent) {
       if (!e.ctrlKey) return
       e.preventDefault()
@@ -211,12 +222,13 @@ export default function UsageChart(props: Props) {
     el.onpointerdown = down
     el.onpointermove = motion
     el.onpointerup = el.onpointercancel = release
+    el.onpointerleave = leave
     return () => {
       el.removeEventListener('wheel', wheel)
-      el.onpointerdown = el.onpointermove = el.onpointerup = el.onpointercancel = null
+      el.onpointerdown = el.onpointermove = el.onpointerup = el.onpointercancel = el.onpointerleave = null
     }
   }, [])
-  const position = ((props.cursor ?? (index + 0.5) * width) - left) / (right - left)
+  const position = ((index + 0.5) * width - left) / (right - left)
   return (
     <>
       <div className="chart-host" ref={node} aria-hidden="true" />

@@ -202,6 +202,8 @@ async function check(width, mode, username, empty = false) {
     assert.equal(await find('.tap-readout').count(), 0)
   } else {
     await page.mouse.move(x, y)
+    await find('.hover-readout').waitFor()
+    assert.match(await find('.hover-readout').innerText(), /Gemini 合计/)
     await page.keyboard.down('Control')
     await page.mouse.wheel(0, -120)
     await page.keyboard.up('Control')
@@ -210,7 +212,9 @@ async function check(width, mode, username, empty = false) {
     await page.mouse.down()
     await page.mouse.move(x - 40, y, { steps: 4 })
     await page.mouse.up()
+    assert.equal(await find('.hover-readout').count(), 0)
     assert.notEqual(await page.getByLabel('视窗开始').inputValue(), start)
+    await page.mouse.move(0, 0)
   }
   await button('重置缩放').click()
   await button('我').click()
@@ -247,7 +251,7 @@ async function check(width, mode, username, empty = false) {
   await advance()
   assert.equal(await label(), pinned)
   assert.equal(await cursorTime(), pinnedCursor)
-  assert.equal(await marker(), pinnedX)
+  assert.ok(Math.abs((await marker()) - pinnedX) < 1)
   await shot('pinned')
   assert.equal(await button('我').getAttribute('aria-pressed'), 'false')
   await button('我').click()

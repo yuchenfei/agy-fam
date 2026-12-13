@@ -132,6 +132,45 @@ test('a gap straddling a coarse boundary separates two partially covered estimat
   ])
 })
 
+test('minor rolling recovery does not reset or break consumption line, and a brief reset on a coarse boundary keeps continuity', () => {
+  // Same reset window with a slight upward bounce (+0.4%) counts as 0 consumption without breaking coverage.
+  const q1 = quota(
+    [point(0, 95, 18000), point(300, 93.5, 18000), point(600, 93.9, 18000), point(900, 92.9, 18000)],
+    0,
+    900,
+    300,
+    300,
+  )
+  assert.deepEqual(
+    q1.bins.map((b) => Number(b.used.toFixed(1))),
+    [1.5, 0, 1],
+  )
+  assert.equal(q1.bins.some((b) => b.reset), false)
+  assert.equal(q1.usageLine.some(([, v]) => v === null), false)
+
+  // A genuine 5-minute reset straddling a 1-hour boundary does not break the coarse consumption line.
+  const q2 = quota(
+    [
+      point(0, 80, 3600),
+      point(1800, 60, 3600),
+      point(3500, 40, 3600),
+      point(3700, 100, 21600),
+      point(5400, 85, 21600),
+      point(7200, 70, 21600),
+    ],
+    0,
+    7200,
+    3600,
+    300,
+    1800,
+  )
+  assert.equal(q2.bins[1].reset, true)
+  assert.deepEqual(q2.usageLine, [
+    [1800, 40],
+    [5400, 30],
+  ])
+})
+
 test('refresh preserves absolute selection, shifts out-of-range windows without changing width and follows the live range', () => {
   assert.deepEqual(restore(130, 1130, [300, 900], 450), [170, 770, 320])
   assert.deepEqual(restore(130, 1130, [100, 700], 105), [0, 600, 0])

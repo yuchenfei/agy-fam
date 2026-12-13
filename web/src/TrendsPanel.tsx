@@ -46,6 +46,7 @@ function series(data: Trend, dimension: Dimension) {
   return [...entries].map(([key, label]) => ({ key, label, color: color(key) }))
 }
 function prepare(data: Trend, width: number) {
+  const gapLimit = Math.max(data.sample_seconds * 2.5, data.stale_seconds)
   return pools.map((name) => {
     const observations = data.history.filter((r) => r.pool_name === name)
     const lines = windows.map((w) =>
@@ -59,6 +60,7 @@ function prepare(data: Trend, width: number) {
         data.end,
         width,
         data.sample_seconds,
+        gapLimit,
       ),
     )
     const rows = data.usage.filter((r) => r.pool === name)
@@ -103,6 +105,7 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
   const [left, right, cursor] = restore(data.start, data.end, pinned, instant)
   const details = useRef<HTMLDivElement>(null)
   const [tap, setTap] = useState<'top' | 'bottom' | null>(null)
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null)
   const [announce, setAnnounce] = useState(false)
   useEffect(() => {
     if (!tap) return
@@ -309,10 +312,30 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
         <Suspense fallback={<p role="status">加载趋势图…</p>}>
           <Chart
             {...{ charts, bars, metric, dimension, view, hidden, width, left, right, index, move, setCursor }}
-            cursor={instant === null && !pinned ? null : cursor}
+            onHover={setHover}
             start={data.start}
           />
         </Suspense>
+        {hover && !tap && (() => {
+          const snapPct = Math.min(100, Math.max(0, (((index + 0.5) * width - left) / (right - left)) * 100))
+          return (
+            <div className="hover-layer" style={{ right: view === 'hidden' ? 12 : 46 }}>
+              <div
+                className="hover-readout"
+                role="tooltip"
+                style={{
+                  top: Math.max(12, Math.min(240, hover.y - 20)),
+                  ...(snapPct > 55 ? { right: `calc(${100 - snapPct}% + 12px)` } : { left: `calc(${snapPct}% + 12px)` }),
+                }}
+              >
+                <div className="hover-head">
+                  {dateTime(at)} – {dateTime(at + width)} · {grain(width)} · {metrics[metric]}
+                </div>
+                {readings}
+              </div>
+            </div>
+          )
+        })()}
       </div>
       <div className="readout" ref={details} tabIndex={-1} role="region" aria-label="完整分时明细">
         <div className="trend-tools">
