@@ -18,6 +18,43 @@ const ARTIFACTS: [&str; 5] = [
     "agy-agent-linux-arm64",
     "agy-agent-windows-x86_64.exe",
 ];
+const VERSION_FILE: &str = "VERSION";
+const MAX_VERSION_BYTES: u64 = 64;
+
+fn parse_agent_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut parts = trimmed.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty()
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+    parts.next().is_none().then(|| trimmed.to_owned())
+}
+
+pub(crate) fn agent_version(binaries_dir: &FilePath) -> Option<String> {
+    let path = binaries_dir.join(VERSION_FILE);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_VERSION_BYTES {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    parse_agent_version(&raw)
+}
+
+pub(crate) async fn read_agent_version(binaries_dir: &FilePath) -> Option<String> {
+    let path = binaries_dir.join(VERSION_FILE);
+    let meta = tokio::fs::symlink_metadata(&path).await.ok()?;
+    if !meta.is_file() || meta.len() > MAX_VERSION_BYTES {
+        return None;
+    }
+    let raw = tokio::fs::read_to_string(&path).await.ok()?;
+    parse_agent_version(&raw)
+}
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()

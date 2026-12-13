@@ -1294,6 +1294,27 @@ fn update_check_reports_matching_versions_from_config() {
 }
 
 #[test]
+fn update_check_prefers_agent_version_over_server_version() {
+    let home = tempfile::tempdir().unwrap();
+    let body = concat!(
+        r#"{"status":"ok","version":"9.9.9","agent_version":""#,
+        env!("CARGO_PKG_VERSION"),
+        r#""}"#
+    )
+    .as_bytes()
+    .to_vec();
+    let (server, worker) = update_server(vec![("/healthz".into(), "200 OK", body)]);
+    let stdout = successful_stdout(run(
+        &home.path().join("missing"),
+        home.path(),
+        &["update", "--server", &server, "--check"],
+    ));
+    worker.join().unwrap();
+    assert!(stdout.contains(concat!("Server version: ", env!("CARGO_PKG_VERSION"))));
+    assert!(stdout.contains("already up to date"));
+}
+
+#[test]
 fn update_check_accepts_a_server_without_version() {
     let home = tempfile::tempdir().unwrap();
     let (server, worker) = update_server(vec![(

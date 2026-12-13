@@ -102,6 +102,7 @@ pub(crate) async fn usage(
     request: Body<IngestUsageRequest>,
 ) -> Result<Json<IngestUsageResponse>, Error> {
     let hash = bearer(&headers)?;
+    let binaries_dir = app.binaries_dir.clone();
     app.run(move |db| {
         let tx = db.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let member_id = authenticate(&tx, &hash)?;
@@ -135,13 +136,14 @@ pub(crate) async fn usage(
             |row| row.get(0),
         )?;
         tx.commit()?;
+        let agent_version = crate::distribution::agent_version(&binaries_dir);
         Ok(Json(IngestUsageResponse {
             accepted_buckets: request.buckets.len(),
             sync_policy: Some(SyncPolicy {
                 usage_interval_minutes: config.usage_interval_minutes,
                 quota_interval_minutes: config.quota_interval_minutes,
                 google_email,
-                agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                agent_version,
                 auto_update: config.auto_update_agents,
             }),
         }))

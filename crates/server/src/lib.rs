@@ -109,12 +109,16 @@ pub fn router_with_pricing(
         .with_state(app)
 }
 
-async fn healthz() -> Json<serde_json::Value> {
-    Json(json!({
+async fn healthz(State(app): State<App>) -> Json<serde_json::Value> {
+    let mut payload = json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "repository": env!("CARGO_PKG_REPOSITORY"),
-    }))
+    });
+    if let Some(agent_version) = distribution::read_agent_version(&app.binaries_dir).await {
+        payload["agent_version"] = json!(agent_version);
+    }
+    Json(payload)
 }
 
 #[derive(rust_embed::RustEmbed)]

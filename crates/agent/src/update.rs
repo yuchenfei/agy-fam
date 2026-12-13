@@ -74,11 +74,14 @@ impl Update {
         let server = server_url(&server)?;
         let client = http_client()?;
         let health: Value = get(&client, &server, "healthz", None)?.json()?;
-        let version = match health
+        let object = health
             .as_object()
-            .ok_or(Error::Invalid("invalid health response"))?
-            .get("version")
-        {
+            .ok_or(Error::Invalid("invalid health response"))?;
+        let raw_version = match object.get("agent_version") {
+            Some(Value::Null) | None => object.get("version"),
+            other => other,
+        };
+        let version = match raw_version {
             None | Some(Value::Null) => None,
             Some(Value::String(version)) if !version.trim().is_empty() => Some(version.as_str()),
             _ => return Err(Error::Invalid("invalid server version in health response")),

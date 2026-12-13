@@ -6,7 +6,7 @@ use axum::{
 use protocol::*;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use server::{router, BootstrapAdmin, Database};
+use server::{router_with_binaries_dir, BootstrapAdmin, Database};
 use tower::ServiceExt;
 
 const WEB: &str = "synthetic-admin-web";
@@ -452,6 +452,7 @@ async fn admin_reset_login_revokes_web_sessions_and_preserves_ingest_credentials
 struct TestServer {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
+    binaries_dir: std::path::PathBuf,
     app: Router,
 }
 
@@ -459,6 +460,8 @@ impl TestServer {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
+        let binaries_dir = dir.path().join("binaries");
+        std::fs::create_dir_all(&binaries_dir).unwrap();
         let (db, _) = Database::open(
             &path,
             BootstrapAdmin {
@@ -471,7 +474,8 @@ impl TestServer {
         Self {
             _dir: dir,
             path,
-            app: router(db, "https://family.example"),
+            app: router_with_binaries_dir(db, "https://family.example", binaries_dir.clone()),
+            binaries_dir,
         }
     }
 
@@ -600,6 +604,14 @@ async fn public_health_check_reports_build_metadata() {
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(body["repository"], env!("CARGO_PKG_REPOSITORY"));
+    assert!(body.get("agent_version").is_none());
+
+    std::fs::write(server.binaries_dir.join("VERSION"), "v0.5.0\n").unwrap();
+    let body = server
+        .request("GET", "/healthz", None, None)
+        .await
+        .ok_json::<Value>(StatusCode::OK);
+    assert_eq!(body["agent_version"], "0.5.0");
 }
 
 #[tokio::test]
@@ -940,7 +952,6 @@ async fn usage_heartbeat_returns_latest_sync_intervals() {
                 "sync_policy": {
                     "usage_interval_minutes": usage_minutes,
                     "quota_interval_minutes": quota_minutes,
-                    "agent_version": env!("CARGO_PKG_VERSION"),
                     "auto_update": true
                 }
             })
@@ -1506,11 +1517,19 @@ async fn admin_controls_auto_updates_on_usage_heartbeats() {
             .await
             .ok_json(StatusCode::OK);
         assert_eq!(reply["sync_policy"]["auto_update"], enabled);
-        assert_eq!(
-            reply["sync_policy"]["agent_version"],
-            env!("CARGO_PKG_VERSION")
-        );
+        assert!(reply["sync_policy"].get("agent_version").is_none());
     }
+    std::fs::write(server.binaries_dir.join("VERSION"), "0.5.0\n").unwrap();
+    let reply: Value = ingest(&server, "usage", INGEST, usage("collector", 0))
+        .await
+        .ok_json(StatusCode::OK);
+    assert_eq!(reply["sync_policy"]["agent_version"], "0.5.0");
+
+    std::fs::write(server.binaries_dir.join("VERSION"), "not-a-semver\n").unwrap();
+    let reply: Value = ingest(&server, "usage", INGEST, usage("collector", 0))
+        .await
+        .ok_json(StatusCode::OK);
+    assert!(reply["sync_policy"].get("agent_version").is_none());
 }
 
 #[tokio::test]
