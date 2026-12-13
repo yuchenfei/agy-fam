@@ -10,6 +10,9 @@ web/.vite/
 # Local Open Artifacts previews and comments
 /artifacts/
 
+# Local private agent skills (not tracked in public repo)
+/.agents/
+
 # Local runtime data & secrets
 /data/
 *.db
