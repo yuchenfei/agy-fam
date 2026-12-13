@@ -92,23 +92,25 @@ const details = {
 test('family summary, trend and breakdowns show compact counts and keep pilot usage separate', () => {
   resource.data = details
   const [family] = render(MyDetails, { range: '5h' }).split('Hermes 独立试点额度')
+  assert.match(family, /我的用量 · 完整范围/)
   assert.match(family, /1\.2K<\/span> Token · 3 次调用.*\$1\.23/)
-  assert.match(family, /完整范围/)
+  assert.match(family, /<tr class="summary-row"><th scope="row">ALL<\/th><td><span[^>]*>1\.2K<\/span><\/td><td>3<\/td><td><span[^>]*>\$1\.23/)
   assert.doesNotMatch(family, /<details|查看时间段数据/)
-  assert.equal(family.match(/>\$1\.23</g)?.length, 4)
-  assert.equal(family.match(/>1\.2K</g)?.length, 4)
+  assert.equal(family.match(/>\$1\.23</g)?.length, 5)
+  assert.equal(family.match(/>1\.2K</g)?.length, 5)
   assert.doesNotMatch(family, />hermes-pilot<|\$4\.56/)
 })
 
-test('pilot totals precede the optional per-model estimates', () => {
+test('pilot breakdown combines per-model rows with an ALL summary footer', () => {
   resource.data = { ...details, pilot_by_model: [
     { model: 'pilot-a', totals },
     { model: 'pilot-b', totals: { ...totals, est_cost_usd: 3.33 } },
   ] }
   const [family, card] = render(MyDetails, { range: '5h' }).split('Hermes 独立试点额度（不计入家庭池）')
   assert.doesNotMatch(family, /pilot-a|pilot-b/)
-  assert.match(card, /2\.5K.*<td>6<\/td>.*\$4\.56.*模型/)
+  assert.equal(card.match(/<table>/g)?.length, 1)
   assert.match(card, /pilot-a.*1\.2K.*\$1\.23.*pilot-b.*1\.2K.*\$3\.33/)
+  assert.match(card, /<tr class="summary-row"><th scope="row">ALL<\/th><td><span[^>]*>2\.5K<\/span><\/td><td>6<\/td><td><span[^>]*>\$4\.56/)
 })
 
 test('old responses and empty pilot breakdowns show just the pilot totals', () => {

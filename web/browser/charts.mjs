@@ -107,8 +107,8 @@ async function check(width, mode, username, empty = false) {
   await find('.chart-host svg').waitFor()
   if (empty) {
     await page.getByText('该范围暂无分池用量').waitFor()
-    assert.match(await find('.readout').innerText(), /Gemini 合计 \$0\.00/)
-    assert.match(await find('.readout').innerText(), /我 \$0\.00/)
+    assert.match(await find('.readout').textContent(), /Gemini 合计 \$0\.00/)
+    assert.match(await find('.readout').textContent(), /我 \$0\.00/)
     assert.equal(await find('.price-note').count(), 0)
     await shot('empty')
     await ctx.close()
@@ -118,10 +118,12 @@ async function check(width, mode, username, empty = false) {
   const peer = username === 'alpha' ? '测试乙' : '测试甲'
   assert.equal((await find('.trends').innerText()).includes(peer), mode === 'transparent')
   assert.match(await label(), /每柱 15 分钟/)
+  assert.equal(await button('重置缩放').isDisabled(), true)
+  assert.equal(await find('.readout').isVisible(), mobile)
   assert.equal(await find('svg text').filter({ hasText: '剩余 %' }).count(), 2)
   assert.match(await find('.price-note').innerText(), /缺价.*未知.*\$0\.00/)
   assert.ok(await find('.price-note').isVisible())
-  assert.match(await find('.readout').innerText(), /Gemini 合计 \$0\.00/)
+  assert.match(await find('.readout').textContent(), /Gemini 合计 \$0\.00/)
   await shot('full')
   const surface = find('.plot-surface')
   if (mobile) {
@@ -149,12 +151,18 @@ async function check(width, mode, username, empty = false) {
   }
   for (const side of ['开始', '结束'])
     assert.ok((await label()).includes(await page.getByLabel('视窗' + side).getAttribute('aria-valuetext')))
-  await button('重置缩放').click()
-  assert.equal(await find('.tap-readout').count(), 0)
-  assert.match(await find('.readout').innerText(), /Claude & GPT 合计 未知/)
-  await shot('unknown')
-  await button('上一柱').click()
-  assert.match(await find('.readout').innerText(), /仅含已计价部分/)
+  if (mobile) {
+    await button('放大').click()
+    await button('重置缩放').click()
+    assert.equal(await find('.tap-readout').count(), 0)
+    assert.match(await find('.readout').textContent(), /Claude & GPT 合计 未知/)
+    await shot('unknown')
+    await button('上一柱').click()
+    assert.match(await find('.readout').textContent(), /仅含已计价部分/)
+  } else {
+    assert.match(await find('.readout').textContent(), /Claude & GPT 合计 未知/)
+    await shot('unknown')
+  }
   await choose('用量指标', 'tokens')
   assert.equal(await find('.price-note').count(), 0)
   const bases = await find('.chart-host svg path[fill-opacity]').evaluateAll((paths) =>
@@ -170,11 +178,13 @@ async function check(width, mode, username, empty = false) {
   if (mobile) await surface.tap({ position })
   else await surface.hover({ position })
   assert.equal(await find('.readout .pool-grid').getAttribute('aria-live'), 'off')
-  const readout = await find('.readout').innerText()
+  const readout = await find('.readout').textContent()
   assert.match(readout, /Gemini 合计/)
   assert.match(readout, /Claude & GPT 合计/)
-  await button('上一柱').press('Enter')
-  assert.notEqual(await find('.readout').innerText(), readout)
+  if (mobile) {
+    await button('上一柱').press('Enter')
+    assert.notEqual(await find('.readout').textContent(), readout)
+  }
   const initial = requests.length
   await surface.scrollIntoViewIfNeeded()
   const rect = await surface.boundingBox()
@@ -229,7 +239,7 @@ async function check(width, mode, username, empty = false) {
       .evaluate((el) => el.getBoundingClientRect().x)
   const initialX = await marker()
   const pinned = await label()
-  const fullRange = find('.trends').locator('xpath=preceding-sibling::p[1]')
+  const fullRange = find('h2 small.muted').first()
   const advance = async () => {
     const previous = await fullRange.innerText()
     // Advance the browser refresh timer after a real server clock tick.
@@ -238,14 +248,20 @@ async function check(width, mode, username, empty = false) {
     await page.clock.fastForward(31000)
     await refresh
     await page.waitForFunction(
-      (old) => document.querySelector('.trends').previousElementSibling.innerText !== old,
+      (old) => document.querySelector('h2 small.muted').textContent !== old,
       previous,
     )
   }
   assert.equal(requests.length, initial)
   await advance()
   assert.equal(await marker(), initialX)
-  await button('上一柱').click()
+  if (mobile) {
+    await button('上一柱').click()
+  } else {
+    const box = await surface.boundingBox()
+    await page.mouse.move(box.x + box.width * 0.4, box.y + 110)
+    await page.mouse.move(0, 0)
+  }
   const pinnedX = await marker()
   const pinnedCursor = await cursorTime()
   await advance()
@@ -260,15 +276,17 @@ async function check(width, mode, username, empty = false) {
   await choose('用量指标', 'tokens')
   await choose('额度视角', 'used')
   assert.equal(await label(), zoomed)
-  const details = await find('.readout .pool-grid > div').allInnerTexts()
+  const details = await find('.readout .pool-grid > div').allTextContents()
   assert.match(details[0], /我的 gemini/)
   assert.doesNotMatch(details[0], /我的 (gpt|claude)/)
   assert.doesNotMatch(details[1], /我的 gemini/)
-  assert.ok(
-    await find('.member-values')
-      .first()
-      .evaluate((el) => parseFloat(getComputedStyle(el).columnGap) > 0),
-  )
+  if (mobile) {
+    assert.ok(
+      await find('.member-values')
+        .first()
+        .evaluate((el) => parseFloat(getComputedStyle(el).columnGap) > 0),
+    )
+  }
   assert.equal(await find('svg text').filter({ hasText: '百分点' }).count(), 2)
   await shot('used')
   await choose('额度视角', 'hidden')
@@ -289,7 +307,13 @@ async function check(width, mode, username, empty = false) {
   await advance()
   assert.notEqual(await label(), live)
   assert.ok((await label()).includes(await fullRange.innerText()))
-  await button('上一柱').click()
+  if (mobile) {
+    await button('上一柱').click()
+  } else {
+    const box = await surface.boundingBox()
+    await page.mouse.move(box.x + box.width * 0.4, box.y + 110)
+    await page.mouse.move(0, 0)
+  }
   const manualTime = await cursorTime()
   await advance()
   assert.equal(await cursorTime(), manualTime)

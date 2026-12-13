@@ -77,10 +77,19 @@ export function Overview({ range, expired }: Props) {
   </div>
 }
 
-function Breakdown({ title, rows }: { title: string; rows: { key: string; label: string; totals: Usage }[] }) {
+function Breakdown({
+  title,
+  rows,
+  footer,
+}: {
+  title: string
+  rows: { key: string; label: string; totals: Usage }[]
+  footer?: { label: string; totals: Usage }
+}) {
   return <section className="panel"><h2>{title}</h2>{rows.length === 0 ? <Empty>该时段暂无用量</Empty> :
     <Table columns={['名称', '总 Token', '调用次数', '等效费用']}>
       {rows.map(({ key, label, totals }) => <tr key={key}><th scope="row">{label}</th><UsageCells totals={totals} /></tr>)}
+      {footer && <tr className="summary-row"><th scope="row">{footer.label}</th><UsageCells totals={footer.totals} /></tr>}
     </Table>}
   </section>
 }
@@ -98,31 +107,36 @@ export function MyDetails({ range, expired, viewerId }: Props & { viewerId: numb
   const trend = data.trend
   const full = trend ? dateTime(trend.start) + ' – ' + dateTime(trend.end) : range
   return <div className="stack">
-    <section className="panel">
-      <div className="section-heading">
-        <h2>我的用量 · 完整范围</h2>
-        <span><Tokens value={total(data.totals)} /> Token · {count(data.totals.request_count)} 次调用 · 等效费用 <UsageCost totals={data.totals} /></span>
-      </div>
-      <p className="muted">{full}</p>
-      {trend && <Trends key={viewerId + range + trend.visibility_mode} range={range} data={trend} />}
-    </section>
-    <h2>本人汇总 · 完整范围 <small className="muted">{full}</small></h2>
+    {trend && <section className="panel">
+      <Trends key={viewerId + range + trend.visibility_mode} range={range} data={trend} />
+    </section>}
+    <div className="section-heading">
+      <h2>我的用量 · 完整范围 <small className="muted">{full}</small></h2>
+      <span><Tokens value={total(data.totals)} /> Token · {count(data.totals.request_count)} 次调用 · 等效费用 <UsageCost totals={data.totals} /></span>
+    </div>
     <div className="breakdown-grid">
-      <Breakdown title="按采集源" rows={familySources.map(({ source, totals }) => ({ key: source, label: source, totals }))} />
+      <Breakdown
+        title="按采集源"
+        rows={familySources.map(({ source, totals }) => ({ key: source, label: source, totals }))}
+        footer={{ label: 'ALL', totals: data.totals }}
+      />
       <Breakdown title="按模型" rows={data.by_model.map(({ model, totals }) => ({ key: model, label: model, totals }))} />
       <Breakdown title="按设备" rows={data.by_device.map(({ device_id, device_name, os, totals }) => ({ key: device_id, label: `${device_name} · ${osLabel[os]}`, totals }))} />
     </div>
     {pilot && <section className="panel" aria-labelledby="hermes-pilot-title">
       <h2 id="hermes-pilot-title">Hermes 独立试点额度（不计入家庭池）</h2>
-      <Table columns={['总 Token', '调用次数', '等效费用']}>
-        <tr><UsageCells totals={pilot.totals} /></tr>
-      </Table>
-      {data.pilot_by_model && data.pilot_by_model.length > 0 &&
+      {data.pilot_by_model && data.pilot_by_model.length > 0 ? (
         <Table columns={['模型', '总 Token', '调用次数', '等效费用']}>
           {data.pilot_by_model.map(({ model, totals }) => <tr key={model}>
             <th scope="row">{model}</th><UsageCells totals={totals} />
           </tr>)}
-        </Table>}
+          <tr className="summary-row"><th scope="row">ALL</th><UsageCells totals={pilot.totals} /></tr>
+        </Table>
+      ) : (
+        <Table columns={['总 Token', '调用次数', '等效费用']}>
+          <tr><UsageCells totals={pilot.totals} /></tr>
+        </Table>
+      )}
     </section>}
   </div>
 }

@@ -213,8 +213,9 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
     <div className="trends">
       <div className="section-heading">
         <h2>家庭用量与额度趋势</h2>
-        <span className="muted">
-          {data.visibility_mode === 'transparent' ? '实名透明' : '其他成员合计'} · 拖动平移，双指或 Ctrl + 滚轮缩放
+        <span className="window-label" title="拖动平移，双指或 Ctrl + 滚轮缩放">
+          {data.visibility_mode === 'transparent' ? '实名透明' : '其他成员合计'} · 视窗 {dateTime(data.start + left)} –{' '}
+          {dateTime(data.start + right)} · 每柱 {grain(width)}
         </span>
       </div>
       <div className="trend-tools">
@@ -244,6 +245,7 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
           缩小
         </button>
         <button
+          disabled={span === length && lock === 0}
           onClick={() => {
             setLock(0)
             setBounds([0, length])
@@ -252,9 +254,6 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
         >
           重置缩放
         </button>
-      </div>
-      <div className="window-label">
-        视窗 {dateTime(data.start + left)} – {dateTime(data.start + right)} · 每柱 {grain(width)}
       </div>
       <div
         className="zoom-track"
@@ -375,11 +374,16 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
           </button>
         </div>
       )}
-      {view === 'used' && <p>期间消耗假设相邻有效采样间均匀下降，按重叠时长分摊，跳过重置与缺测区间。</p>}
+      {view === 'used' && <p className="muted">期间消耗假设相邻有效采样间均匀下降，按重叠时长分摊，跳过重置与缺测区间。</p>}
       <p className="muted">
-        分池按模型族对照，额度来自探针，家庭共享限额仍待验证。完整范围内，所有成员未归池用量仅计入汇总，共{' '}
-        {count(data.unassigned.tokens)} Token · {count(data.unassigned.requests)} 次调用 ·{' '}
-        {value(data.unassigned, 'usd')}。
+        拖动平移，双指或 Ctrl + 滚轮缩放 · 分池按模型族对照，额度来自探针。
+        {(data.unassigned.tokens > 0 || data.unassigned.requests > 0) && (
+          <>
+            {' '}
+            未归池用量共 {count(data.unassigned.tokens)} Token · {count(data.unassigned.requests)} 次调用 ·{' '}
+            {value(data.unassigned, 'usd')}。
+          </>
+        )}
       </p>
     </div>
   )
