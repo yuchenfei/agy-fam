@@ -4,14 +4,7 @@ use protocol::QuotaPoolSnapshot;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::Read,
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
+    collections::BTreeMap, fs::File, io::Read, path::PathBuf, process::Command, time::Duration,
 };
 
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
@@ -87,62 +80,18 @@ impl QuotaProvider for AgyCliQuotaProvider {
             self.command.clone()
         };
         let mut command = Command::new(command);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command
-            .args(["usage", "--json"])
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .expect("stdout is piped")
-            .take(MAX_OUTPUT_BYTES + 1);
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new().spawn(move || {
-            let mut output = Vec::new();
-            let _ = sender.send(stdout.read_to_end(&mut output).map(|_| output));
-        });
-        let result = (|| {
-            worker?;
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let output = receiver
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| Error::Invalid("agy usage output timed out"))??;
-            if output.len() as u64 > MAX_OUTPUT_BYTES {
-                return Err(Error::Invalid("agy usage output exceeds size limit"));
-            }
-            loop {
-                if let Some(status) = child.try_wait()? {
-                    if !status.success() {
-                        return Err(Error::Invalid("agy usage failed"));
-                    }
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(Error::Invalid("agy usage timed out"));
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            let text = std::str::from_utf8(&output)
-                .map_err(|_| Error::Invalid("agy usage returned invalid UTF-8"))?;
-            Ok(QuotaObservation {
-                captured_at: now,
-                pools: Self::parse(text)?,
-            })
-        })();
-        if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        result
+        let output = crate::process::bounded_output(
+            command.args(["usage", "--json"]).current_dir(dir.path()),
+            "agy usage",
+            Duration::from_secs(30),
+            MAX_OUTPUT_BYTES,
+        )?;
+        let text = std::str::from_utf8(&output)
+            .map_err(|_| Error::Invalid("agy usage returned invalid UTF-8"))?;
+        Ok(QuotaObservation {
+            captured_at: now,
+            pools: Self::parse(text)?,
+        })
     }
 }
 

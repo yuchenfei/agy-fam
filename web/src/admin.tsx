@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, type AdminMember, type Member, type Role, type SettingsView, type Visibility } from './api'
+import { api, type AdminMember, type Member, type Role, type GlobalSettings as SettingsView, type Visibility } from './api'
 import { DeviceList } from './devices'
 import { useFormAction } from './forms'
 import { LoadState, Modal, roleLabel, Table, TokenResult, useResource } from './ui'
@@ -60,27 +60,29 @@ const intervalMax = 60
 const cyclesMin = 2
 const cyclesMax = 10
 
+function settingsFromForm(fields: FormData) {
+  return {
+    visibility_mode: fields.get('visibility_mode') as Visibility,
+    usage_interval_minutes: Number(fields.get('usage_interval_minutes')),
+    quota_interval_minutes: Number(fields.get('quota_interval_minutes')),
+    probe_stale_cycles: Number(fields.get('probe_stale_cycles')),
+    auto_update_agents: fields.has('auto_update_agents'),
+  }
+}
+
 function GlobalSettingsForm({ current, onSaved, expired }: {
   current: SettingsView; onSaved: (settings: SettingsView) => void; expired: () => void
 }) {
-  const [usage, setUsage] = useState(String(current.usage_interval_minutes))
   const [quota, setQuota] = useState(String(current.quota_interval_minutes))
   const [cycles, setCycles] = useState(String(current.probe_stale_cycles))
   const { submit, busy, feedback } = useFormAction(expired)
-  const usageMinutes = Number(usage)
   const quotaMinutes = Number(quota)
   const staleCycles = Number(cycles)
   const canPreview = Number.isInteger(quotaMinutes) && quotaMinutes >= intervalMin && quotaMinutes <= intervalMax
     && Number.isInteger(staleCycles) && staleCycles >= cyclesMin && staleCycles <= cyclesMax
 
   return <form className="settings-form" onSubmit={submit(async (fields) => {
-    const updated = await api.saveSettings({
-      visibility_mode: fields.get('visibility_mode') as Visibility,
-      usage_interval_minutes: usageMinutes,
-      quota_interval_minutes: quotaMinutes,
-      probe_stale_cycles: staleCycles,
-    })
-    onSaved(updated)
+    onSaved(await api.updateSettings(settingsFromForm(fields)))
   }, '已保存看板设置')}>
     <fieldset className="settings-fields" disabled={busy} aria-label="看板设置">
       <label>成员用量可见度<select name="visibility_mode" defaultValue={current.visibility_mode}>
@@ -88,7 +90,7 @@ function GlobalSettingsForm({ current, onSaved, expired }: {
       </select></label>
       <label>用量同步周期（分钟）
         <input type="number" name="usage_interval_minutes" min={intervalMin} max={intervalMax} step={1}
-          value={usage} onChange={(event) => setUsage(event.currentTarget.value)} required />
+          defaultValue={current.usage_interval_minutes} required />
       </label>
       <div>
         <label>额度探针周期（分钟）
@@ -105,6 +107,14 @@ function GlobalSettingsForm({ current, onSaved, expired }: {
         <p id="probe-stale-hint" className="muted" aria-live="polite">
           {canPreview ? `当前约 ${quotaMinutes * staleCycles} 分钟无上报判定为离线` : '请输入有效的额度探针周期和离线判定轮数'}
         </p>
+      </div>
+      <div className="col-span-full">
+        <label className="grid-cols-[auto_1fr] items-center">
+          <input type="checkbox" name="auto_update_agents" defaultChecked={current.auto_update_agents}
+            className="size-4 min-h-0 p-0 accent-(--accent)" aria-describedby="auto-update-hint" />
+          允许客户端自动更新
+        </label>
+        <p id="auto-update-hint" className="muted">开启后，v0.4.0 及以上版本的客户端检测到服务端有新版本时，会在定时同步后静默升级。关闭后暂停自动更新。</p>
       </div>
     </fieldset>
     <div className="settings-actions">

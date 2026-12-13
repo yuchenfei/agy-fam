@@ -56,14 +56,15 @@ export type Device = {
   is_quota_probe: boolean
   last_seen_at: number
 }
-export type SettingsView = {
+export type GlobalSettings = {
   visibility_mode: Visibility
   usage_interval_minutes: number
   quota_interval_minutes: number
+  auto_update_agents: boolean
   probe_stale_cycles: number
   probe_stale_minutes: number
 }
-export type UpdateSettingsRequest = Partial<Omit<SettingsView, 'probe_stale_minutes'>>
+export type UpdateSettingsRequest = Partial<Omit<GlobalSettings, 'probe_stale_minutes'>>
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public detail?: string) {
@@ -133,10 +134,10 @@ export const api = {
   guide: (signal: AbortSignal) => request<Guide>('/dashboard/install-guide', 'GET', undefined, signal),
   members: (signal: AbortSignal) => request<AdminMember[]>('/admin/members', 'GET', undefined, signal),
   adminDevices: (signal: AbortSignal) => request<Device[]>('/admin/devices', 'GET', undefined, signal),
-  settings: (signal: AbortSignal) => request<SettingsView>('/admin/settings', 'GET', undefined, signal),
+  settings: (signal: AbortSignal) => request<GlobalSettings>('/admin/settings', 'GET', undefined, signal),
   createMember: (name: string, role: Role) => request<CreateMemberResponse>('/admin/members', 'POST', { name, role }),
   updateMember: (id: number, update: UpdateMemberRequest) => request<{ member: AdminMember }>(`/admin/members/${id}`, 'PATCH', update),
   resetLogin: (id: number) => request<ResetLoginResponse>(`/admin/members/${id}/reset-login`, 'POST'),
   rotateMemberIngestToken: (id: number) => request<RotateIngestTokenResponse>(`/admin/members/${id}/rotate-ingest-token`, 'POST'),
-  saveSettings: (settings: UpdateSettingsRequest) => request<SettingsView>('/admin/settings', 'PATCH', settings),
+  updateSettings: (settings: UpdateSettingsRequest) => request<GlobalSettings>('/admin/settings', 'PATCH', settings),
 }

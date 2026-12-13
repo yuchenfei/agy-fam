@@ -9,7 +9,16 @@ use std::{
 };
 
 fn run(config: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agy-agent"))
+    run_exe(
+        Path::new(env!("CARGO_BIN_EXE_agy-agent")),
+        config,
+        home,
+        args,
+    )
+}
+
+fn run_exe(exe: &Path, config: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(exe)
         .arg("--config-dir")
         .arg(config)
         .args(args)
@@ -101,6 +110,7 @@ fn sync_policy(usage: u32, quota: u32) -> serde_json::Value {
     serde_json::json!({
         "usage_interval_minutes": usage,
         "quota_interval_minutes": quota,
+        "auto_update": false,
     })
 }
 
@@ -1191,47 +1201,57 @@ fn config_set_schedule_registers_and_removes_the_platform_task() {
     assert_eq!(fs::read_to_string(scheduler.calls).unwrap(), expected_calls);
 }
 
+fn accept_request(listener: &TcpListener) -> TcpStream {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(std::time::Instant::now() < deadline, "no request received");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("{err}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+
+    stream
+}
+
+fn serve_download(mut stream: TcpStream, path: &str, status: &str, body: &[u8]) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+    loop {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+    }
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+}
+
 fn update_server(
-    responses: Vec<(String, &'static str, &'static [u8])>,
+    responses: Vec<(String, &'static str, Vec<u8>)>,
 ) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let worker = thread::spawn(move || {
         for (path, status, body) in responses {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(std::time::Instant::now() < deadline, "no request to {path}");
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(err) => panic!("{err}"),
-                }
-            };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
-            loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" {
-                    break;
-                }
-                assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
-            }
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            )
-            .unwrap();
-            stream.write_all(body).unwrap();
+            serve_download(accept_request(&listener), &path, status, &body);
         }
     });
     (server, worker)
@@ -1260,7 +1280,11 @@ const LEGACY_HEALTH: &[u8] = br#"{"status":"ok"}"#;
 fn update_check_reports_matching_versions_from_config() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("collector");
-    let (server, worker) = update_server(vec![("/healthz".into(), "200 OK", MATCHING_HEALTH)]);
+    let (server, worker) = update_server(vec![(
+        "/healthz".into(),
+        "200 OK",
+        MATCHING_HEALTH.to_vec(),
+    )]);
     write_config(&config, &server);
     let stdout = successful_stdout(run(&config, home.path(), &["update", "--check"]));
     worker.join().unwrap();
@@ -1272,7 +1296,11 @@ fn update_check_reports_matching_versions_from_config() {
 #[test]
 fn update_check_accepts_a_server_without_version() {
     let home = tempfile::tempdir().unwrap();
-    let (server, worker) = update_server(vec![("/base/healthz".into(), "200 OK", LEGACY_HEALTH)]);
+    let (server, worker) = update_server(vec![(
+        "/base/healthz".into(),
+        "200 OK",
+        LEGACY_HEALTH.to_vec(),
+    )]);
     let stdout = successful_stdout(run(
         &home.path().join("missing"),
         home.path(),
@@ -1291,12 +1319,14 @@ fn update_replaces_a_target_with_the_downloaded_bytes() {
     let config = home.path().join("collector");
     let target = home.path().join("test-agent.exe");
     fs::write(&target, b"old executable").unwrap();
+    #[cfg(windows)]
+    fs::write(target.with_extension("exe.old"), b"stale backup").unwrap();
     let (server, worker) = update_server(vec![
-        ("/healthz".into(), "200 OK", MATCHING_HEALTH),
+        ("/healthz".into(), "200 OK", MATCHING_HEALTH.to_vec()),
         (
             format!("/dl/{artifact}"),
             "200 OK",
-            b"synthetic new executable",
+            fs::read(env!("CARGO_BIN_EXE_agy-agent")).unwrap(),
         ),
     ]);
     write_config(&config, "https://ignored.example.test/");
@@ -1313,7 +1343,10 @@ fn update_replaces_a_target_with_the_downloaded_bytes() {
         ],
     ));
     worker.join().unwrap();
-    assert_eq!(fs::read(&target).unwrap(), b"synthetic new executable");
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        fs::read(env!("CARGO_BIN_EXE_agy-agent")).unwrap()
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1339,11 +1372,11 @@ fn update_preserves_the_target_when_the_artifact_is_missing() {
     let target = home.path().join("test-agent.exe");
     fs::write(&target, b"old executable").unwrap();
     let (server, worker) = update_server(vec![
-        ("/healthz".into(), "200 OK", LEGACY_HEALTH),
+        ("/healthz".into(), "200 OK", LEGACY_HEALTH.to_vec()),
         (
             format!("/dl/{artifact}"),
             "404 Not Found",
-            br#"{"error":"artifact is unavailable"}"#,
+            br#"{"error":"artifact is unavailable"}"#.to_vec(),
         ),
     ]);
     let output = run(
@@ -1377,8 +1410,8 @@ fn update_rejects_an_empty_artifact() {
     let target = home.path().join("test-agent.exe");
     fs::write(&target, b"old executable").unwrap();
     let (server, worker) = update_server(vec![
-        ("/healthz".into(), "200 OK", LEGACY_HEALTH),
-        (format!("/dl/{artifact}"), "200 OK", b""),
+        ("/healthz".into(), "200 OK", LEGACY_HEALTH.to_vec()),
+        (format!("/dl/{artifact}"), "200 OK", b"".to_vec()),
     ]);
     let output = run(
         &home.path().join("missing"),
@@ -1527,4 +1560,214 @@ fn cli_initializes_previews_syncs_and_uninstalls() {
     assert!(run(&config, home.path(), &["status"]).status.success());
     assert!(run(&config, home.path(), &["uninstall"]).status.success());
     assert!(!config.join("config.json").exists());
+}
+
+#[test]
+fn config_set_controls_auto_update_for_legacy_configs() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    write_config(&config, "https://example.test/");
+    let cli = |args: &[&str]| successful_stdout(run(&config, home.path(), args));
+    assert!(cli(&["status"]).contains("auto_update: true"));
+    for (key, enabled) in [
+        ("auto_update", false),
+        ("auto-update", true),
+        ("--auto-update", false),
+    ] {
+        cli(&["config", "set", key, &enabled.to_string()]);
+        assert_eq!(read_config(&config)["auto_update"], enabled);
+        assert!(cli(&["status"]).contains(&format!("auto_update: {enabled}")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manual_update_checks_version_and_exit_status_before_replacement() {
+    let Some(artifact) = update_artifact() else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let target = home.path().join("collector");
+    let wrong: &[u8] = b"#!/bin/sh\necho agy-agent 8.0.0\n";
+    for script in [
+        wrong,
+        b"#!/bin/sh\necho agy-agent 9.0.0\nexit 1\n",
+        b"#!/bin/sh\necho agy-agent 9.0.0\nhead -c 8192 /dev/zero\n",
+    ] {
+        fs::write(&target, b"original").unwrap();
+        let (server, worker) = update_server(vec![
+            (
+                "/healthz".into(),
+                "200 OK",
+                br#"{"version":"9.0.0"}"#.to_vec(),
+            ),
+            (format!("/dl/{artifact}"), "200 OK", script.to_vec()),
+        ]);
+        let output = run(
+            home.path(),
+            home.path(),
+            &[
+                "update",
+                "--server",
+                &server,
+                "--target-path",
+                target.to_str().unwrap(),
+            ],
+        );
+        worker.join().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+    }
+}
+
+fn sync_with_update(
+    home: &Path,
+    version: &str,
+    enabled: bool,
+    download: Option<(&'static str, &'static [u8])>,
+) -> Output {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = home.join("collector");
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    if config.exists() {
+        successful_stdout(run(&config, home, &["config", "set", "server", &server]));
+    } else {
+        write_config(&config, &server);
+    }
+    let mut policy = sync_policy(5, 10);
+    policy["auto_update"] = enabled.into();
+    policy["agent_version"] = version.into();
+    let state_dir = config.clone();
+    let worker = thread::spawn(move || {
+        ingest_with_policy(
+            accept_request(&listener),
+            "usage",
+            false,
+            Some(policy.clone()),
+        );
+        if let Some((status, body)) = download {
+            let stream = accept_request(&listener);
+            let state = read_state(&state_dir);
+            assert_eq!(state["last_update_target_version"], policy["agent_version"]);
+            assert!(state["last_update_attempt_at"].is_i64());
+            serve_download(
+                stream,
+                &format!("/dl/{}", update_artifact().unwrap()),
+                status,
+                body,
+            );
+        }
+    });
+    let exe = home.join("agy-agent.exe");
+    if !exe.exists() {
+        fs::copy(env!("CARGO_BIN_EXE_agy-agent"), &exe).unwrap();
+    }
+    let output = run_exe(&exe, &config, home, &["sync"]);
+    worker.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Sync complete"));
+    output
+}
+
+#[test]
+fn sync_requires_both_switches_and_a_newer_version() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("collector");
+    #[cfg(windows)]
+    fs::write(home.path().join("agy-agent.exe.old"), b"stale").unwrap();
+    for (version, enabled) in [
+        (env!("CARGO_PKG_VERSION"), true),
+        ("0.0.1", true),
+        ("9.0.0", false),
+        ("9.0", true),
+    ] {
+        let output = sync_with_update(home.path(), version, enabled, None);
+        assert!(output.stderr.is_empty());
+        assert!(read_state(&config)["last_update_attempt_at"].is_null());
+    }
+    #[cfg(windows)]
+    assert!(!home.path().join("agy-agent.exe.old").exists());
+    successful_stdout(run(
+        &config,
+        home.path(),
+        &["config", "set", "auto_update", "false"],
+    ));
+    assert!(sync_with_update(home.path(), "9.0.0", true, None)
+        .stderr
+        .is_empty());
+    assert!(read_state(&config)["last_update_attempt_at"].is_null());
+}
+
+#[test]
+fn sync_warns_on_missing_artifact_then_skips_the_same_version() {
+    if update_artifact().is_none() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = sync_with_update(
+        home.path(),
+        "9.0.0",
+        true,
+        Some(("404 Not Found", br#"{"error":"missing\nartifact"}"#)),
+    );
+    let warning = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(warning.lines().count(), 1);
+    assert!(warning.contains("404"), "{warning}");
+    assert!(sync_with_update(home.path(), "9.0.0", true, None)
+        .stderr
+        .is_empty());
+
+    let config = home.path().join("collector");
+    let mut state = read_state(&config);
+    state["last_update_attempt_at"] = (chrono::Utc::now().timestamp() - 3600).into();
+    fs::write(config.join("state.json"), state.to_string()).unwrap();
+    let retry = sync_with_update(home.path(), "9.0.0", true, Some(("404 Not Found", b"")));
+    assert!(String::from_utf8_lossy(&retry.stderr).contains("404"));
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_times_out_a_hung_self_check_without_replacing_the_agent() {
+    if update_artifact().is_none() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = sync_with_update(
+        home.path(),
+        "9.0.0",
+        true,
+        Some(("200 OK", b"#!/bin/sh\nexec sleep 10\n")),
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("timed out"),
+        "{output:?}"
+    );
+    assert_eq!(
+        fs::read(home.path().join("agy-agent.exe")).unwrap(),
+        fs::read(env!("CARGO_BIN_EXE_agy-agent")).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_rejects_wrong_version_then_installs_a_different_target_immediately() {
+    if update_artifact().is_none() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let exe = home.path().join("agy-agent.exe");
+    let script = b"#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho agy-agent 9.0.1\n";
+    let output = sync_with_update(home.path(), "9.0.0", true, Some(("200 OK", script)));
+    let warning = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(warning.lines().count(), 1);
+    assert!(warning.contains("version mismatch"), "{warning}");
+    assert_eq!(
+        fs::read(&exe).unwrap(),
+        fs::read(env!("CARGO_BIN_EXE_agy-agent")).unwrap()
+    );
+    let output = sync_with_update(home.path(), "9.0.1", true, Some(("200 OK", script)));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(fs::read(&exe).unwrap(), script);
 }

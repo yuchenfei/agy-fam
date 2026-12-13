@@ -201,6 +201,10 @@ pub(crate) async fn update_settings(
         for (key, value) in [
             ("visibility_mode", request.visibility_mode.map(enum_name)),
             (
+                "auto_update_agents",
+                request.auto_update_agents.map(|value| value.to_string()),
+            ),
+            (
                 "usage_interval_minutes",
                 request
                     .usage_interval_minutes

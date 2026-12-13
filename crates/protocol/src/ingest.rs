@@ -44,6 +44,10 @@ pub struct SyncPolicy {
     pub quota_interval_minutes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub google_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    #[serde(default)]
+    pub auto_update: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

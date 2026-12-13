@@ -122,6 +122,12 @@ fn startup_migrates_legacy_probe_minutes_to_clamped_cycles_once() {
             .unwrap()
         };
         drop(open());
+        assert_eq!(value("auto_update_agents"), "true");
+        conn.execute(
+            "UPDATE settings SET value = 'false' WHERE key = 'auto_update_agents'",
+            [],
+        )
+        .unwrap();
         assert_eq!(value("usage_interval_minutes"), "10");
         assert_eq!(value("quota_interval_minutes"), "10");
         assert_eq!(
@@ -136,6 +142,7 @@ fn startup_migrates_legacy_probe_minutes_to_clamped_cycles_once() {
         .unwrap();
         drop(open());
         assert_eq!(value("probe_stale_cycles"), "7");
+        assert_eq!(value("auto_update_agents"), "false");
     }
 }
 

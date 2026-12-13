@@ -91,7 +91,17 @@ fn settings_payloads_preserve_visibility_names_and_allow_partial_updates() {
         round_trip::<VisibilityMode>(json!("anonymous_others")),
         VisibilityMode::AnonymousOthers
     );
+    let old: SettingsView = serde_json::from_value(json!({
+        "visibility_mode": "transparent", "usage_interval_minutes": 10,
+        "quota_interval_minutes": 3, "probe_stale_cycles": 3, "probe_stale_minutes": 9
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(old).unwrap()["auto_update_agents"],
+        true
+    );
     round_trip::<SettingsView>(json!({
+        "auto_update_agents": false,
         "visibility_mode": "transparent",
         "usage_interval_minutes": 10,
         "quota_interval_minutes": 3,
@@ -99,6 +109,7 @@ fn settings_payloads_preserve_visibility_names_and_allow_partial_updates() {
         "probe_stale_minutes": 9
     }));
     round_trip::<UpdateSettingsRequest>(json!({
+        "auto_update_agents": false,
         "visibility_mode": "anonymous_others",
         "usage_interval_minutes": 10,
         "quota_interval_minutes": 3,
@@ -109,6 +120,7 @@ fn settings_payloads_preserve_visibility_names_and_allow_partial_updates() {
     assert_eq!(
         serde_json::to_value(partial).unwrap(),
         json!({
+            "auto_update_agents": null,
             "visibility_mode": null,
             "usage_interval_minutes": null,
             "quota_interval_minutes": null,

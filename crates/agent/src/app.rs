@@ -1,8 +1,8 @@
-use agent::{
+use crate::{
     quota::{AgyCliQuotaProvider, ExternalFileQuotaProvider, QuotaProvider},
     scheduler,
     source::{AgyParser, HermesParser, MagpieParser, SourceParser, SourceState, T3CodeParser},
-    Error, Result,
+    update, Error, Result,
 };
 use chrono::Utc;
 use clap::Args;
@@ -68,6 +68,8 @@ pub struct Init {
 #[group(required = true, multiple = true)]
 pub struct SetConfig {
     #[arg(long, action = clap::ArgAction::Set)]
+    auto_update: Option<bool>,
+    #[arg(long, action = clap::ArgAction::Set)]
     probe: Option<bool>,
     #[arg(long, conflicts_with = "external_quota")]
     agy_command: Option<PathBuf>,
@@ -99,8 +101,14 @@ pub struct SetConfig {
 
 use clap::builder::TypedValueParser;
 
+fn default_auto_update() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 struct Config {
+    #[serde(default = "default_auto_update")]
+    auto_update: bool,
     server: String,
     token: String,
     device: DeviceMeta,
@@ -137,6 +145,10 @@ struct State {
     pending: Vec<UsageBucketInput>,
     pending_quota: Option<IngestQuotaRequest>,
     last_usage_sync: Option<i64>,
+    #[serde(default)]
+    last_update_attempt_at: Option<i64>,
+    #[serde(default)]
+    last_update_target_version: Option<String>,
     last_quota_sync: Option<i64>,
     last_quota_attempt: Option<i64>,
     quota_error: Option<String>,
@@ -230,6 +242,7 @@ impl App {
         let was_scheduled = previous.as_ref().is_some_and(|old| old.scheduled);
         let was_probe = previous.as_ref().is_some_and(|old| old.quota.is_some());
         let config = Config {
+            auto_update: previous.as_ref().is_none_or(|old| old.auto_update),
             server,
             token: token.to_owned(),
             device,
@@ -304,6 +317,9 @@ impl App {
             config.token = token.to_owned();
         }
         config.set_quota(&options)?;
+        if let Some(enabled) = options.auto_update {
+            config.auto_update = enabled;
+        }
         if let Some(device_name) = options.device_name {
             config.device.device_name = device_name;
         }
@@ -419,6 +435,10 @@ impl App {
 
     pub fn sync(&self, dry_run: bool) -> Result<()> {
         let _lock = if dry_run { None } else { Some(self.lock()?) };
+        #[cfg(windows)]
+        if !dry_run {
+            update::cleanup_old_executable();
+        }
         let mut config = self.load_config()?;
         config.device.agent_version = env!("CARGO_PKG_VERSION").into();
         let mut state = self.load_state()?;
@@ -463,6 +483,11 @@ impl App {
             sync_policy = http.usage(&config.device, batch.to_vec())?.or(sync_policy);
         }
         state.pending.retain(|bucket| !can_upload(bucket));
+        // A cached schedule must never authorize a download from a legacy server.
+        let target = sync_policy
+            .as_ref()
+            .filter(|policy| config.auto_update && policy.auto_update)
+            .and_then(|policy| policy.agent_version.clone());
         if let Some(policy) = sync_policy.map(clamp_sync_policy) {
             let probe = config.quota.is_some();
             let interval = wake_interval_minutes(&policy, probe);
@@ -478,6 +503,14 @@ impl App {
         if let Some(quota) = &config.quota {
             sync_quota(&state_path, &mut state, &config.device, &http, quota)?;
         }
+        if let Some(version) = target {
+            if let Err(err) = state.try_update(&state_path, &http, &version) {
+                eprintln!(
+                    "warning: auto-update to {version} failed: {}",
+                    err.to_string().replace(['\n', '\r'], " ")
+                );
+            }
+        }
         println!("Sync complete");
         Ok(())
     }
@@ -486,6 +519,7 @@ impl App {
         let config: Option<Config> = read_optional(&self.dir.join(CONFIG))?;
         let state = self.load_state()?;
         if let Some(config) = &config {
+            println!("auto_update: {}", config.auto_update);
             println!(
                 "Device {} (scheduled: {})",
                 config.device.device_id, config.scheduled
@@ -697,11 +731,35 @@ impl Config {
 }
 
 impl State {
+    fn try_update(&mut self, path: &Path, http: &Ingest, version: &str) -> Result<()> {
+        if !update::is_newer_version(version, env!("CARGO_PKG_VERSION")) {
+            return Ok(());
+        }
+        if !update::allows_auto_update_server(&http.server) {
+            return Err(Error::Invalid("automatic update requires an HTTPS server"));
+        }
+        let now = Utc::now().timestamp();
+        if self.last_update_target_version.as_deref() == Some(version)
+            && self
+                .last_update_attempt_at
+                .is_some_and(|last| now.saturating_sub(last) < 3600)
+        {
+            return Ok(());
+        }
+        self.last_update_attempt_at = Some(now);
+        self.last_update_target_version = Some(version.to_owned());
+        save(path, self)?;
+        let target = fs::canonicalize(env::current_exe()?)?;
+        update::install(&http.client, &http.server, &target, Some(version))
+    }
+
     fn effective_sync_policy(&self) -> &SyncPolicy {
         static DEFAULT: SyncPolicy = SyncPolicy {
             usage_interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
             quota_interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
             google_email: None,
+            agent_version: None,
+            auto_update: false,
         };
         self.sync_policy.as_ref().unwrap_or(&DEFAULT)
     }

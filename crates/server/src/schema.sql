@@ -56,6 +56,7 @@ CREATE TABLE settings (
     value TEXT NOT NULL
 );
 INSERT INTO settings (key, value) VALUES
+    ('auto_update_agents', 'true'),
     ('visibility_mode', 'transparent'),
     ('usage_interval_minutes', '10'),
     ('quota_interval_minutes', '10'),

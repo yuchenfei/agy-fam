@@ -77,13 +77,15 @@ fn ingest_payloads_use_snake_case_and_allow_new_sources() {
 fn usage_response_round_trips_sync_policy_when_present() {
     round_trip::<IngestUsageResponse>(json!({
         "accepted_buckets": 0,
-        "sync_policy": {"usage_interval_minutes": 10, "quota_interval_minutes": 3}
+        "sync_policy": {"usage_interval_minutes": 10, "quota_interval_minutes": 3, "auto_update": false}
     }));
     round_trip::<IngestUsageResponse>(json!({
         "accepted_buckets": 0,
         "sync_policy": {
             "usage_interval_minutes": 10,
             "quota_interval_minutes": 3,
+            "auto_update": true,
+            "agent_version": "0.4.0",
             "google_email": "alex@example.test"
         }
     }));
@@ -184,4 +186,15 @@ fn quota_rejects_out_of_range_or_non_finite_percentages_in_each_window() {
             })
         );
     }
+}
+
+#[test]
+fn legacy_policy_does_not_authorize_updates() {
+    let policy: SyncPolicy = serde_json::from_value(json!({
+        "usage_interval_minutes": 10, "quota_interval_minutes": 3
+    }))
+    .unwrap();
+    let wire = serde_json::to_value(policy).unwrap();
+    assert_eq!(wire["auto_update"], false);
+    assert!(wire.get("agent_version").is_none());
 }

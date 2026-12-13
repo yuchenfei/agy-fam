@@ -872,7 +872,8 @@ async fn settings_reject_invalid_intervals_and_cycles_without_partial_updates() 
             "usage_interval_minutes": 10,
             "quota_interval_minutes": 10,
             "probe_stale_cycles": 3,
-            "probe_stale_minutes": 30
+            "probe_stale_minutes": 30,
+            "auto_update_agents": true
         })
     );
     for (interval, cycles) in [(3, 2), (60, 10)] {
@@ -938,7 +939,9 @@ async fn usage_heartbeat_returns_latest_sync_intervals() {
                 "accepted_buckets": 0,
                 "sync_policy": {
                     "usage_interval_minutes": usage_minutes,
-                    "quota_interval_minutes": quota_minutes
+                    "quota_interval_minutes": quota_minutes,
+                    "agent_version": env!("CARGO_PKG_VERSION"),
+                    "auto_update": true
                 }
             })
         );
@@ -1439,4 +1442,42 @@ async fn dashboard_prices_each_bucket_before_grouping_and_hides_empty_breakdowns
     assert_eq!(model("claude-sonnet-5-5").est_cost_usd, Some(12.7));
     assert_eq!(model("unknown").est_cost_usd, None);
     assert_eq!(model("request-only").request_count, 1);
+}
+
+#[tokio::test]
+async fn admin_controls_auto_updates_on_usage_heartbeats() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    for enabled in [false, true] {
+        let updated = settings(
+            &server,
+            admin.cookie(),
+            json!({"auto_update_agents": enabled}),
+        )
+        .await;
+        assert_eq!(updated.auto_update_agents, enabled);
+        assert_eq!(
+            settings(
+                &server,
+                admin.cookie(),
+                json!({"usage_interval_minutes": 5})
+            )
+            .await
+            .auto_update_agents,
+            enabled
+        );
+        let view: Value = server
+            .web("GET", "/api/v1/admin/settings", admin.cookie(), None)
+            .await
+            .ok_json(StatusCode::OK);
+        assert_eq!(view["auto_update_agents"], enabled);
+        let reply: Value = ingest(&server, "usage", INGEST, usage("collector", 0))
+            .await
+            .ok_json(StatusCode::OK);
+        assert_eq!(reply["sync_policy"]["auto_update"], enabled);
+        assert_eq!(
+            reply["sync_policy"]["agent_version"],
+            env!("CARGO_PKG_VERSION")
+        );
+    }
 }

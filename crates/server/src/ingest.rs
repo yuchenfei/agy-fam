@@ -141,6 +141,8 @@ pub(crate) async fn usage(
                 usage_interval_minutes: config.usage_interval_minutes,
                 quota_interval_minutes: config.quota_interval_minutes,
                 google_email,
+                agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                auto_update: config.auto_update_agents,
             }),
         }))
     }).await

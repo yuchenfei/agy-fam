@@ -116,15 +116,17 @@ pub(crate) fn insert_member(
 
 pub(crate) fn settings(conn: &Connection) -> rusqlite::Result<SettingsView> {
     conn.query_row(
-        "SELECT v.value, CAST(u.value AS INTEGER), CAST(q.value AS INTEGER), CAST(p.value AS INTEGER)
-         FROM settings v CROSS JOIN settings u CROSS JOIN settings q CROSS JOIN settings p
-         WHERE v.key = 'visibility_mode' AND u.key = 'usage_interval_minutes'
+        "SELECT v.value, CAST(u.value AS INTEGER), CAST(q.value AS INTEGER), CAST(p.value AS INTEGER),
+                a.value = 'true'
+         FROM settings v CROSS JOIN settings u CROSS JOIN settings q CROSS JOIN settings p CROSS JOIN settings a
+         WHERE a.key = 'auto_update_agents' AND v.key = 'visibility_mode' AND u.key = 'usage_interval_minutes'
            AND q.key = 'quota_interval_minutes' AND p.key = 'probe_stale_cycles'",
         [],
         |row| {
             let quota_interval_minutes = row.get::<_, u32>(2)?;
             let probe_stale_cycles = row.get::<_, u32>(3)?;
             Ok(SettingsView {
+                auto_update_agents: row.get(4)?,
                 visibility_mode: parse_enum(row, 0)?,
                 usage_interval_minutes: row.get(1)?,
                 quota_interval_minutes,
@@ -156,6 +158,7 @@ impl Database {
                 // Convert the old minute threshold using the historical 10-minute cadence.
                 tx.execute(
                     "INSERT OR IGNORE INTO settings (key, value) VALUES
+                         ('auto_update_agents', 'true'),
                          ('usage_interval_minutes', ?1),
                          ('quota_interval_minutes', ?1),
                          ('probe_stale_cycles', COALESCE((

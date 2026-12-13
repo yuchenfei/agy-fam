@@ -60,12 +60,13 @@ const settingsUpdate = {
   usage_interval_minutes: 10,
   quota_interval_minutes: 3,
   probe_stale_cycles: 3,
+  auto_update_agents: false,
 }
 const settingsView = { ...settingsUpdate, probe_stale_minutes: 9 }
 
 test('global settings PATCH sends editable fields and receives the computed timeout', async (t) => {
   expectRequest(t, 'PATCH', '/admin/settings', settingsUpdate, Response.json(settingsView))
-  assert.deepEqual(await api.saveSettings(settingsUpdate), settingsView)
+  assert.deepEqual(await api.updateSettings(settingsUpdate), settingsView)
 })
 
 for (const [detail, message] of [
@@ -75,7 +76,7 @@ for (const [detail, message] of [
 ]) {
   test(`global settings shows a Chinese validation message for ${detail}`, async (t) => {
     expectRequest(t, 'PATCH', '/admin/settings', settingsUpdate, Response.json({ error: detail }, { status: 400 }))
-    await assert.rejects(api.saveSettings(settingsUpdate), { status: 400, message, detail })
+    await assert.rejects(api.updateSettings(settingsUpdate), { status: 400, message, detail })
   })
 }
 

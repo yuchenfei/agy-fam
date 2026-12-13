@@ -19,7 +19,8 @@ export function Install({ expired }: { expired: () => void }) {
     ['自定义 T3 Code 数据根目录（可选）', '~/.local/bin/agy-agent config set t3_home <路径>'],
     ['开启额度探针（关闭时改用 false）', '~/.local/bin/agy-agent config set probe true'],
     ['开启管理员 Hermes 独立试点统计', '~/.local/bin/agy-agent config set hermes_pilot true'],
-    ['自更新客户端', '~/.local/bin/agy-agent update'],
+    ['关闭本机自动更新（可选）', '~/.local/bin/agy-agent config set auto_update false'],
+    ['手动更新客户端', '~/.local/bin/agy-agent update'],
     ['卸载清理', '~/.local/bin/agy-agent uninstall'],
   ]
   return <div className="stack">
@@ -32,6 +33,7 @@ export function Install({ expired }: { expired: () => void }) {
       <h2 id="common-commands-title">常用命令与基础用法</h2>
       <p className="muted mt-2">以下命令适用于 macOS 和 Linux，探针安装示例面向 Ubuntu / Linux。查看或修改本机配置无需重新输入 Token。</p>
       <p className="muted mt-2">默认自动采集原生 <code>agy</code>、Magpie（<code>agy-cli</code> / <code>agy-tui</code>）和 T3 Code 用量。</p>
+      <p className="muted mt-2">从 v0.4.0 起，客户端默认开启静默自动更新。管理员可全局暂停，你也可以只关闭本机的自动更新。</p>
       <dl className="mt-4 grid gap-3">
         {commonCommands.map(([label, command]) => <div className="grid gap-1" key={command}>
           <dt className="font-semibold">{label}</dt>

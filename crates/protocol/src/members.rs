@@ -124,7 +124,9 @@ pub struct AdminDeviceView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SettingsView {
+pub struct GlobalSettings {
+    #[serde(default = "default_auto_update_agents")]
+    pub auto_update_agents: bool,
     pub visibility_mode: VisibilityMode,
     pub usage_interval_minutes: u32,
     pub quota_interval_minutes: u32,
@@ -134,8 +136,16 @@ pub struct SettingsView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateSettingsRequest {
+    #[serde(default)]
+    pub auto_update_agents: Option<bool>,
     pub visibility_mode: Option<VisibilityMode>,
     pub usage_interval_minutes: Option<u32>,
     pub quota_interval_minutes: Option<u32>,
     pub probe_stale_cycles: Option<u32>,
+}
+
+pub type SettingsView = GlobalSettings;
+
+fn default_auto_update_agents() -> bool {
+    true
 }

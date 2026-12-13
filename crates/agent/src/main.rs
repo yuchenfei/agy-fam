@@ -1,7 +1,4 @@
-mod app;
-mod update;
-
-use agent::Result;
+use agent::{app, update, Result};
 use clap::{Parser, Subcommand};
 use std::{ffi::OsString, path::PathBuf};
 
