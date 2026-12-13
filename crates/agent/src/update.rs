@@ -15,7 +15,7 @@ use std::{
 };
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 
 pub fn allows_auto_update_server(server: &Url) -> bool {
     if server.scheme() == "https" {
