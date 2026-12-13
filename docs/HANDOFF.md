@@ -1,33 +1,41 @@
 # Handoff & Status
 
-## Current State
+## Production State
 
-- **Completed (Phase 0)**: Architecture and stack (`README.md`), local `hermes` schema (`docs/sources/hermes.md`), `agy` OSS + macOS local structure (`docs/sources/agy.md`).
-- **Completed (Phase 1 — Core Loop)**:
-  - `crates/protocol`: Shared wire types, validation, `bucket_floor` (21 tests).
-  - `crates/server`: SQLite WAL 5-table store, Bearer/Cookie auth, Ingest/Dashboard/Admin APIs, `rust-embed` static SPA hosting (10 tests).
-  - `crates/agent` + `tests/fixtures/`: `agy-agent` CLI (`init`/`sync`/`status`/`uninstall`), WAL-safe read-only copy, `hermes` & `agy` (`cli`/`gui`) parsers, `AgyCliQuotaProvider` & `ExternalFileQuotaProvider`, 3-OS scheduler templates (13 tests).
-  - `web/`, `Dockerfile`, `docker-compose.yml`: React + TS + Vite + Tailwind Chinese dashboard bundled into single-container Docker image.
-  - Verification: `cd web && npm run build` passes; `RUSTFLAGS=-Dwarnings cargo test --workspace` passes (44 tests); `cargo fmt --all -- --check` passes.
+- **Server / Web**: `v0.5.2` deployed on Unraid (`ghcr.io/yuchenfei/agy-fam:v0.5.2`) behind Caddy HTTPS (`https://agy-fam.example.com`).
+- **Agent (`agy-agent`)**: `v0.5.0` (5-platform binaries + `VERSION` served from `/data/binaries/`).
+- **Decoupled releases**:
+  - `v*` tags build and push Docker image only (no agent rebuild or auto-update).
+  - `agent-v*` tags build 5-platform native `agy-agent` binaries + `VERSION` + `SHA256SUMS.txt`.
+  - Server reads `/data/binaries/VERSION` dynamically for `/healthz` (`agent_version`) and `sync_policy.agent_version`.
 
-- **Completed (Phase 2 — Distribution & CI/Release)**:
-  - `crates/server`: Self-hosted `/dl/{artifact}` (5 allowlisted 3-OS agent filenames, JSON 404 on miss/traversal), `/install.sh`, `/install.ps1`, `BINARIES_DIR` config (49 total workspace tests pass).
-  - `.github/workflows/ci.yml` & `.github/workflows/release.yml`: Web + Rust CI, 5-artifact 3-OS native `agy-agent` matrix release with `SHA256SUMS.txt`, and GHCR `linux/amd64` Docker publish.
-  - Verified live on macOS: `agy usage --json` (`command.data.groups`), `disabled: true` on `gemini-5h` when weekly is `0%`, `1970-01-01T00:00:00Z` -> `null`, and end-to-end `server` + `agy-agent` sync against real local `hermes` & `agy` stores.
+## Implemented Milestones
 
-## Dashboard charts
+- **Phase 0–2 (Core + Distribution + Auth + Cloud Policy)**:
+  - Rust workspace (`protocol`, `server`, `agent`), SQLite WAL store, Argon2id username/password auth with activation tokens & IP rate limiting, self-hosted `/dl/{artifact}` + `/install.{sh,ps1}`.
+  - Cloud-controlled `sync_policy` (usage/quota intervals, `probe_stale_cycles`, `auto_update_agents`) and silent post-sync agent self-update (SemVer upgrade-only, 5s `--version` self-check, 1h failure cooldown, HTTPS-only).
+  - Multi-source read-only collectors: `agy` (`agy-cli` / `agy-gui`, also covers Paseo), `magpie` (`google_email` filtered), `t3code` (`oauth-personal` filtered), optional `hermes-pilot` (isolated from family pool).
+  - Windows windowless `wscript.exe` scheduler + `CREATE_NO_WINDOW` for `agy` probe + `.old` cleanup.
+- **Phase 3A (Pricing & Interactive Trends)**:
+  - Dynamic USD equivalent cost estimation (built-in catalog + 24h `models.dev` refresh), compact K/M/B tokens, Hermes pilot per-model breakdown.
+  - Interactive dual-pool ECharts trends on `/me` (shared viewport, dynamic granularity zoom, member/model & remaining/consumed views, desktop hover readout, mobile tap readout, visibility-aware polling).
 
-- Implemented the [dashboard chart spec](specs/dashboard-charts.md) in the current worktree, including follow-up fixes from independent review. The extended `dashboard/me` contract is documented in [README](../README.md#我的明细与家庭趋势).
-- The two ECharts grids share a viewport. A mobile tap displays both pools inside the visible viewport. A selected instant and zoomed time bounds persist across polling, while the full range follows the server clock.
-- To verify from the repository root, run `(cd web && npm ci && npm test && npm run build)` before compiling Rust so rust-embed has the production assets. Run `cargo fmt --all -- --check` and `cargo test --workspace`.
-- With local Chrome installed, run `cargo test -p server --test charts_browser -- --ignored --nocapture`. The harness serves the embedded app on loopback with a temporary synthetic database and offline prices. It exercises both visibility modes at 1366×1000 and 390×844. Screenshots are under `target/dashboard-charts/`. The browser test is excluded from the default workspace run.
+## Verification
+
+```bash
+(cd web && npm test && npm run build)
+RUSTFLAGS=-Dwarnings cargo test --workspace
+cargo fmt --all -- --check
+# Optional Chrome E2E (requires local Chrome; screenshots in target/dashboard-charts/):
+RUSTFLAGS=-Dwarnings cargo test -p server --test charts_browser -- --ignored
+```
 
 ## Open Real-World Verifications
 
 1. Confirm across family members whether `agy usage --json` reflects a single shared quota pool.
-2. Validate Windows WAL copy under live writes and dual JSONL/SQLite output on `agy-gui` (Desktop 2.0 / IDE).
+2. Validate Windows WAL copy under live writes, `agy-gui` dual JSONL/SQLite output, and Windows silent auto-update `.old` swap on a real Windows machine.
 
-## Next: Deployment & Phase 3
+## Optional Backlog
 
-- Deploy container to Unraid (`docker-compose.yml`), place 3-OS agent binaries into `/data/binaries`, expose via Cloudflare Tunnel, and run `agy-agent init --probe --schedule` on the Ubuntu VM.
-- Phase 3 (optional): burn-rate runway forecast, low-quota / stale-probe notifications.
+- Burn-rate runway forecast.
+- Low-quota / stale-probe notifications (Webhook / Telegram).
