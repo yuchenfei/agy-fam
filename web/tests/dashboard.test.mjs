@@ -93,11 +93,10 @@ test('family summary, trend and breakdowns show compact counts and keep pilot us
   resource.data = details
   const [family] = render(MyDetails, { range: '5h' }).split('Hermes 独立试点额度')
   assert.match(family, /1\.2K<\/span> Token · 3 次调用.*\$1\.23/)
-  assert.match(family, / · 1,200 Token"/)
-  assert.match(family, /峰值 <span[^>]*>1\.2K/)
-  assert.match(family, /<details.*1\.2K.*<\/details>/)
+  assert.match(family, /完整范围/)
+  assert.doesNotMatch(family, /<details|查看时间段数据/)
   assert.equal(family.match(/>\$1\.23</g)?.length, 4)
-  assert.equal(family.match(/>1\.2K</g)?.length, 6)
+  assert.equal(family.match(/>1\.2K</g)?.length, 4)
   assert.doesNotMatch(family, />hermes-pilot<|\$4\.56/)
 })
 

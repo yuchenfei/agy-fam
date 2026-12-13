@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
-import { api, type Details, type Range, type Summary, type Usage } from './api'
+import { api, ApiError, type Range, type Summary, type Usage } from './api'
 import { age, Cost, count, dateTime, Empty, LoadState, osLabel, percent, ratio, Table, Tokens, total, useClock, useResource } from './ui'
+import { Trends } from './TrendsPanel'
 
 type Props = { range: Range; expired: () => void }
 
@@ -32,11 +33,16 @@ function Probe({ probe, now }: { probe: Summary['probe_status']; now: number }) 
   </span>
 }
 
+function UsageCost({ totals }: { totals: Usage }) {
+  if (totals.est_cost_usd === null && (total(totals) || totals.request_count)) return <>未知</>
+  return <><Cost value={totals.est_cost_usd ?? 0} />{totals.partial && '（仅含已计价部分）'}</>
+}
+
 function UsageCells({ totals }: { totals: Usage }) {
   return <>
     <td><Tokens value={total(totals)} /></td>
     <td>{count(totals.request_count)}</td>
-    <td><Cost value={totals.est_cost_usd} /></td>
+    <td><UsageCost totals={totals} /></td>
   </>
 }
 
@@ -71,37 +77,6 @@ export function Overview({ range, expired }: Props) {
   </div>
 }
 
-const chartScale = {
-  '5h': { width: 900, bars: 20 },
-  '7d': { width: 21600, bars: 28 },
-  '30d': { width: 86400, bars: 30 },
-}
-
-function Trend({ data, now }: { data: Details; now: number }) {
-  if (data.time_series.length === 0) return <Empty>该时段暂无上报</Empty>
-  const { width, bars } = chartScale[data.range]
-  // Anchor the bins to the start of the requested range so the rightmost bin includes current data.
-  const start = Math.floor(now) - width * bars
-  const values = Array<number>(bars).fill(0)
-  for (const point of data.time_series) {
-    const offset = Math.floor((point.bucket_start - start) / width)
-    const index = Math.min(bars - 1, Math.max(0, offset))
-    values[index] += total(point.totals)
-  }
-  const peak = Math.max(1, ...values)
-  return <figure aria-label="按时间统计的 Token 用量">
-    <div className="chart" aria-hidden="true">
-      {values.map((value, index) => <div className="chart-column" key={index} title={`${dateTime(start + index * width)} · ${count(value)} Token`}>
-        <div className="chart-bar" style={{ height: `${(value / peak) * 100}%` }} />
-      </div>)}
-    </div>
-    <figcaption className="flex flex-wrap justify-between gap-x-4 muted"><span>{dateTime(start)}</span><span>峰值 <Tokens value={Math.max(...values)} /> Token</span><span>{dateTime(now)}</span></figcaption>
-    <details className="mt-4"><summary>查看时间段数据</summary><Table columns={['时间段起点', '总 Token']}>
-      {values.map((value, index) => <tr key={index}><th scope="row">{dateTime(start + index * width)}</th><td><Tokens value={value} /></td></tr>)}
-    </Table></details>
-  </figure>
-}
-
 function Breakdown({ title, rows }: { title: string; rows: { key: string; label: string; totals: Usage }[] }) {
   return <section className="panel"><h2>{title}</h2>{rows.length === 0 ? <Empty>该时段暂无用量</Empty> :
     <Table columns={['名称', '总 Token', '调用次数', '等效费用']}>
@@ -110,20 +85,28 @@ function Breakdown({ title, rows }: { title: string; rows: { key: string; label:
   </section>
 }
 
-export function MyDetails({ range, expired }: Props) {
-  const load = useCallback((signal: AbortSignal) => api.details(range, signal), [range])
-  const { data, error, retry } = useResource(load, expired)
+export function MyDetails({ range, expired, viewerId }: Props & { viewerId: number }) {
+  const load = useCallback(async (signal: AbortSignal) => {
+    const data = await api.details(range, signal)
+    if (data.trend && data.trend.viewer_id !== viewerId) throw new ApiError(401, '会话已切换')
+    return data
+  }, [range, viewerId])
+  const { data, error, retry } = useResource(load, expired, 30_000)
   if (!data) return <LoadState error={error} retry={retry} />
   const pilot = data.by_source.find(({ source }) => source === 'hermes-pilot')
   const familySources = data.by_source.filter(({ source }) => source !== 'hermes-pilot')
+  const trend = data.trend
+  const full = trend ? dateTime(trend.start) + ' – ' + dateTime(trend.end) : range
   return <div className="stack">
     <section className="panel">
       <div className="section-heading">
-        <h2>家庭池 Token 用量趋势</h2>
-        <span><Tokens value={total(data.totals)} /> Token · {count(data.totals.request_count)} 次调用 · 等效费用 <Cost value={data.totals.est_cost_usd} /></span>
+        <h2>我的用量 · 完整范围</h2>
+        <span><Tokens value={total(data.totals)} /> Token · {count(data.totals.request_count)} 次调用 · 等效费用 <UsageCost totals={data.totals} /></span>
       </div>
-      <Trend data={data} now={Date.now() / 1000} />
+      <p className="muted">{full}</p>
+      {trend && <Trends key={viewerId + range + trend.visibility_mode} range={range} data={trend} />}
     </section>
+    <h2>本人汇总 · 完整范围 <small className="muted">{full}</small></h2>
     <div className="breakdown-grid">
       <Breakdown title="按采集源" rows={familySources.map(({ source, totals }) => ({ key: source, label: source, totals }))} />
       <Breakdown title="按模型" rows={data.by_model.map(({ model, totals }) => ({ key: model, label: model, totals }))} />

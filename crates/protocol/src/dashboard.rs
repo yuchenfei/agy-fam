@@ -64,6 +64,8 @@ pub struct UsageTotals {
     pub thinking_tokens: i64,
     pub request_count: i64,
     pub est_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 impl UsageTotals {
@@ -126,6 +128,8 @@ pub struct DashboardMeResponse {
     #[serde(default)]
     pub pilot_by_model: Vec<ModelBreakdown>,
     pub by_device: Vec<DeviceBreakdown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<DashboardTrend>,
     pub time_series: Vec<TimeSeriesPoint>,
 }
 
@@ -134,4 +138,60 @@ pub struct InstallGuideResponse {
     pub macos_command: String,
     pub windows_command: String,
     pub linux_command: String,
+}
+
+#[derive(Deserialize)]
+pub struct RangeQuery {
+    pub range: Option<TimeRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrendAmount {
+    pub tokens: i64,
+    pub requests: i64,
+    pub usd: Option<f64>,
+    pub partial: bool,
+}
+
+impl From<UsageTotals> for TrendAmount {
+    fn from(value: UsageTotals) -> Self {
+        Self {
+            tokens: value.total_tokens(),
+            requests: value.request_count,
+            usd: value.est_cost_usd,
+            partial: value.partial,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PoolUsage {
+    pub pool: String,
+    pub at: i64,
+    pub member_id: Option<i64>,
+    pub member_name: Option<String>,
+    pub is_self: bool,
+    pub model: Option<String>,
+    pub amount: TrendAmount,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    pub at: i64,
+    #[serde(flatten)]
+    pub snapshot: QuotaPoolSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardTrend {
+    pub viewer_id: i64,
+    pub visibility_mode: VisibilityMode,
+    pub start: i64,
+    pub end: i64,
+    pub base_seconds: i64,
+    pub sample_seconds: u32,
+    pub stale_seconds: u32,
+    pub usage: Vec<PoolUsage>,
+    pub unassigned: TrendAmount,
+    pub history: Vec<Observation>,
 }

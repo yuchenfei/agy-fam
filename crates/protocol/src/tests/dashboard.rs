@@ -119,3 +119,17 @@ fn install_guide_round_trips_commands_for_every_platform() {
         "linux_command": "example-linux-command"
     }));
 }
+
+#[test]
+fn anonymous_trend_round_trips_partial_cost_and_nullable_observations() {
+    let amount = json!({"tokens":19,"requests":2,"usd":0.25,"partial":true});
+    round_trip::<DashboardTrend>(json!({
+        "viewer_id":1, "visibility_mode":"anonymous_others", "start":100, "end":18100,
+        "base_seconds":300, "sample_seconds":600, "stale_seconds":1800,
+        "usage":[{"pool":"Gemini","at":100,"member_id":null,"member_name":null,
+                  "is_self":false,"model":null,"amount":amount}],
+        "unassigned":{"tokens":0,"requests":0,"usd":null,"partial":false},
+        "history":[{"pool_name":"Gemini","at":99,"remaining_5h_pct":0.0,"reset_5h_at":700,
+                    "remaining_7d_pct":null,"reset_7d_at":null}]
+    }));
+}

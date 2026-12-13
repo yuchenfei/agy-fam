@@ -1442,6 +1442,37 @@ async fn dashboard_prices_each_bucket_before_grouping_and_hides_empty_breakdowns
     assert_eq!(model("claude-sonnet-5-5").est_cost_usd, Some(12.7));
     assert_eq!(model("unknown").est_cost_usd, None);
     assert_eq!(model("request-only").request_count, 1);
+    for (range, width) in [("5h", 300), ("7d", 3600), ("30d", 21600)] {
+        let response: DashboardMeResponse = server
+            .web(
+                "GET",
+                &format!("/api/v1/dashboard/me?range={range}"),
+                admin,
+                None,
+            )
+            .await
+            .ok_json(StatusCode::OK);
+        let trend = response.trend.unwrap();
+        assert_eq!(trend.base_seconds, width);
+        assert_eq!(trend.usage.len(), 2);
+        assert!(trend.usage.iter().all(|u| u.at == trend.end - width));
+        assert_eq!(trend.usage[0].pool, "Claude & GPT");
+        assert_eq!(trend.usage[1].pool, "Gemini");
+        let amounts = trend
+            .usage
+            .iter()
+            .map(|u| &u.amount)
+            .chain([&trend.unassigned]);
+        assert_eq!(
+            amounts.clone().map(|a| a.tokens).sum::<i64>(),
+            me.totals.total_tokens()
+        );
+        assert_eq!(
+            amounts.clone().map(|a| a.requests).sum::<i64>(),
+            me.totals.request_count
+        );
+        assert_eq!(amounts.filter_map(|a| a.usd).sum::<f64>(), 31.0);
+    }
 }
 
 #[tokio::test]
@@ -1480,4 +1511,204 @@ async fn admin_controls_auto_updates_on_usage_heartbeats() {
             env!("CARGO_PKG_VERSION")
         );
     }
+}
+
+#[tokio::test]
+async fn trend_scopes_identity_models_and_prices_to_the_session() {
+    let server = TestServer::new();
+    let path = "/api/v1/dashboard/me?range=5h";
+    server
+        .request("GET", path, None, None)
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    let login = server.login(WEB).await;
+    let admin = login.cookie();
+    let b = server.create_member(admin, "Private B").await;
+    let c = server.create_member(admin, "Private C").await;
+    let other = server.login(&b.web_token).await;
+    let now = chrono::Utc::now().timestamp() - 60;
+    for (token, device, source, model, cost) in [
+        (INGEST, "a", "agy-cli", "MODEL_PLACEHOLDER_M404", None),
+        (INGEST, "a", "agy-cli", "claude-sonnet-5-5", Some(0.5)),
+        (INGEST, "a", "agy-cli", "not-gemini", None),
+        (INGEST, "a", "hermes", "gemini", None),
+        (INGEST, "a", "hermes-pilot", "gemini", None),
+        (&b.ingest_token, "private-b", "source-b", "gpt-secret", None),
+        (
+            &c.ingest_token,
+            "private-c",
+            "source-c",
+            "claude-secret",
+            Some(1.0),
+        ),
+    ] {
+        let mut body = usage(device, 1_000_000);
+        body["buckets"][0] = json!({
+            "source":source,"model":model,"bucket_start":now,"input_tokens":1_000_000,
+            "cached_tokens":0,"output_tokens":0,"thinking_tokens":0,"request_count":1,"est_cost_usd":cost
+        });
+        ingest(&server, "usage", token, body)
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    for mode in ["transparent", "anonymous_others"] {
+        settings(&server, admin, json!({"visibility_mode":mode})).await;
+        for cookie in [admin, other.cookie()] {
+            let response = server.web("GET", path, cookie, None).await;
+            let raw = std::str::from_utf8(&response.body).unwrap();
+            let data = response.ok_json::<Value>(StatusCode::OK);
+            if mode == "anonymous_others" {
+                let forbidden = if cookie == admin {
+                    ["Private B", "source-b", "private-b", "gpt-secret"]
+                } else {
+                    ["Test Admin", "agy-cli", "not-gemini", "claude-sonnet"]
+                };
+                for value in forbidden {
+                    assert!(!raw.contains(value), "leaked {value}");
+                }
+            }
+            let t = &data["trend"];
+            assert_eq!(t["visibility_mode"], mode);
+            assert_eq!(
+                t["end"].as_i64().unwrap() - t["start"].as_i64().unwrap(),
+                18000
+            );
+            assert_eq!(t["base_seconds"], 300);
+            assert_eq!(t["sample_seconds"], 600);
+            let rows = t["usage"].as_array().unwrap();
+            assert_eq!(rows.len(), if mode == "transparent" { 3 } else { 2 });
+            assert!(rows.iter().all(|r| r["pool"] == "Claude & GPT"));
+            assert!(
+                !raw.contains("private-c")
+                    && !raw.contains("source-c")
+                    && !raw.contains("claude-secret")
+            );
+            let mine = rows.iter().find(|r| r["is_self"] == true).unwrap();
+            if cookie == admin {
+                assert_eq!(data["totals"]["request_count"], 3);
+                assert_eq!(data["totals"]["partial"], true);
+                assert_eq!(mine["model"], "claude-sonnet-5-5");
+                assert_eq!(mine["amount"]["tokens"], 2000000);
+                assert_eq!(mine["amount"]["usd"], 2.5);
+                assert_eq!(t["unassigned"]["tokens"], 1000000);
+                assert!(t["unassigned"]["usd"].is_null());
+                assert!(!raw.contains("gpt-secret"));
+            } else {
+                assert_eq!(
+                    t["unassigned"],
+                    json!({"requests":1,"tokens":1000000,"usd":null,"partial":false})
+                );
+                assert_eq!(mine["model"], "gpt-secret");
+                assert!(!raw.contains("sonnet"));
+            }
+            for row in rows.iter().filter(|r| r["is_self"] == false) {
+                assert!(row["model"].is_null());
+                if mode == "anonymous_others" {
+                    assert!(!raw.contains("Private C"));
+                    assert!(row["member_id"].is_null() && row["member_name"].is_null());
+                    assert_eq!(
+                        row["amount"]["requests"],
+                        if cookie == admin { 2 } else { 3 }
+                    );
+                    if cookie == admin {
+                        assert_eq!(row["amount"]["partial"], true);
+                    }
+                } else {
+                    assert!(row["member_id"].is_number() && row["member_name"].is_string());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn trend_history_keeps_one_predecessor_and_last_write_per_instant() {
+    let server = TestServer::new();
+    let login = server.login(WEB).await;
+    let now = chrono::Utc::now().timestamp();
+    for (offset, pct) in [
+        (21000, 99.),
+        (19000, 80.),
+        (100, 65.),
+        (200, 70.),
+        (100, 0.),
+    ] {
+        let body = json!({
+            "protocol_version":PROTOCOL_VERSION,"device":usage("probe-only",0)["device"],
+            "captured_at":now-offset,
+            "pools":[{"pool_name":"Gemini","remaining_5h_pct":pct,"reset_5h_at":now+600}]
+        });
+        ingest(&server, "quota", INGEST, body)
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    let data = server
+        .web("GET", "/api/v1/dashboard/me", login.cookie(), None)
+        .await
+        .ok_json::<Value>(StatusCode::OK);
+    assert!(!data.to_string().contains("probe-only"));
+    let history = data["trend"]["history"].as_array().unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| r["remaining_5h_pct"].as_f64().unwrap())
+            .collect::<Vec<_>>(),
+        [80., 70., 0.]
+    );
+    assert_eq!(history[1]["at"], now - 200);
+    assert_eq!(history[1]["reset_5h_at"], now + 600);
+    assert!(history[1]["remaining_7d_pct"].is_null());
+}
+
+#[tokio::test]
+async fn trend_includes_both_endpoints_and_groups_gemini_aliases_across_buckets() {
+    let server = TestServer::new();
+    let login = server.login(WEB).await;
+    let mut body = usage("boundaries", 1);
+    let template = body["buckets"][0].clone();
+    // Populate every second around each edge so a wall-clock tick cannot move the fixture off the boundary.
+    let now = chrono::Utc::now().timestamp();
+    let mut buckets = Vec::new();
+    for edge in [now - 18000, now - 17700, now] {
+        for delta in -2..=60 {
+            let mut row = template.clone();
+            row["bucket_start"] = json!(edge + delta);
+            row["model"] = json!(if delta % 2 == 0 {
+                "MODEL_PLACEHOLDER_M535"
+            } else {
+                "gemini-4-neon"
+            });
+            buckets.push(row);
+        }
+    }
+    body["buckets"] = json!(buckets);
+    ingest(&server, "usage", INGEST, body)
+        .await
+        .expect_status(StatusCode::OK);
+    let data: DashboardMeResponse = server
+        .web("GET", "/api/v1/dashboard/me", login.cookie(), None)
+        .await
+        .ok_json(StatusCode::OK);
+    let trend = data.trend.unwrap();
+    let elapsed = trend.end - now;
+    assert!((0..60).contains(&elapsed));
+    assert_eq!(data.time_series.first().unwrap().bucket_start, trend.start);
+    assert_eq!(data.time_series.last().unwrap().bucket_start, trend.end);
+    assert!(trend
+        .usage
+        .iter()
+        .all(|u| u.pool == "Gemini" && u.model.as_deref() == Some("gemini-4-neon")));
+    assert_eq!(
+        trend
+            .usage
+            .iter()
+            .map(|u| (u.at, u.amount.requests))
+            .collect::<Vec<_>>(),
+        [
+            (trend.start, 63),
+            (trend.start + 300, 61 - elapsed),
+            (trend.end - 300, 3 + elapsed)
+        ]
+    );
+    assert_eq!(data.totals.request_count, 127);
 }

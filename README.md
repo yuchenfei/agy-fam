@@ -91,6 +91,25 @@
 
 ---
 
+### 我的明细与家庭趋势
+
+`GET /api/v1/dashboard/me?range=5h|7d|30d` 使用当前登录会话，默认范围为 `5h`。原有本人汇总、来源、模型、设备、试点及 `time_series` 字段保留。新增的 `trend` 与本人汇总在同一读取事务内生成。
+
+| `trend` 字段 | 含义 |
+| --- | --- |
+| `viewer_id`、`visibility_mode` | 本人标识和当前可见性。管理员也遵循同一可见性 |
+| `start`、`end`、`base_seconds` | 服务端 Unix 秒边界和基础桶宽。5h、7d、30d 分别为 300、3600、21600 秒 |
+| `sample_seconds`、`stale_seconds` | 探针配置的采样周期和过期阈值 |
+| `usage[]` | 每条含 `pool`、桶起点 `at`、`is_self`、`member_id`、`member_name`、`model` 和 `amount`。本人按模型返回，其他人的模型为空 |
+| `history[]` | 每池按 `at` 升序的额度观测，含 `pool_name`、两个窗口的剩余百分比和重置时间。保留范围前最后一条，同秒取最后写入值 |
+| `unassigned` | 全体成员无法归池的用量汇总，结构同 `amount` |
+
+`transparent` 会展示其他成员的显示名、标识和分时用量。`anonymous_others` 将他人按池和基础桶合并，身份字段为空。两种模式的趋势都不返回他人的设备、来源和联系方式。家庭趋势排除 `hermes` 和 `hermes-pilot`。
+
+`amount` 包含 `tokens`、`requests`、`usd` 和 `partial`。每条用量优先使用已存估价，缺失时按模型估价。有用量但无价格时 `usd` 为 null，部分计价时 `partial` 为 true。旧汇总字段也可包含 `partial: true`。页面用 $0.00 表示无用量的空桶。
+
+用量桶锚定查询起点，左闭右开，查询终点并入末桶。全范围跟随最新数据，缩放后刷新保留绝对视窗和所选时间，视窗超出查询边界时保持宽度平移至范围内，光标越界时移至最近的视窗边缘。柱的边界会随服务端查询起点重新对齐。额度来自独立观测，期间消耗按相邻有效观测的重叠时长分摊，跳过重置和超过采样周期 2.5 倍的间隔。详见[趋势规格](docs/specs/dashboard-charts.md)。
+
 ## 六、采集端（`agy-agent`）设计
 
 - **子命令**：

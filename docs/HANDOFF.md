@@ -15,6 +15,13 @@
   - `.github/workflows/ci.yml` & `.github/workflows/release.yml`: Web + Rust CI, 5-artifact 3-OS native `agy-agent` matrix release with `SHA256SUMS.txt`, and GHCR `linux/amd64` Docker publish.
   - Verified live on macOS: `agy usage --json` (`command.data.groups`), `disabled: true` on `gemini-5h` when weekly is `0%`, `1970-01-01T00:00:00Z` -> `null`, and end-to-end `server` + `agy-agent` sync against real local `hermes` & `agy` stores.
 
+## Dashboard charts
+
+- Implemented the [dashboard chart spec](specs/dashboard-charts.md) in the current worktree, including follow-up fixes from independent review. The extended `dashboard/me` contract is documented in [README](../README.md#我的明细与家庭趋势).
+- The two ECharts grids share a viewport. A mobile tap displays both pools inside the visible viewport. A selected instant and zoomed time bounds persist across polling, while the full range follows the server clock.
+- To verify from the repository root, run `(cd web && npm ci && npm test && npm run build)` before compiling Rust so rust-embed has the production assets. Run `cargo fmt --all -- --check` and `cargo test --workspace`.
+- With local Chrome installed, run `cargo test -p server --test charts_browser -- --ignored --nocapture`. The harness serves the embedded app on loopback with a temporary synthetic database and offline prices. It exercises both visibility modes at 1366×1000 and 390×844. Screenshots are under `target/dashboard-charts/`. The browser test is excluded from the default workspace run.
+
 ## Open Real-World Verifications
 
 1. Confirm across family members whether `agy usage --json` reflects a single shared quota pool.
@@ -23,5 +30,4 @@
 ## Next: Deployment & Phase 3
 
 - Deploy container to Unraid (`docker-compose.yml`), place 3-OS agent binaries into `/data/binaries`, expose via Cloudflare Tunnel, and run `agy-agent init --probe --schedule` on the Ubuntu VM.
-- For the “我的明细” chart implementation, API visibility rules, zoom aggregation and quota regression tests, follow the [dashboard chart spec](specs/dashboard-charts.md) (pending review).
 - Phase 3 (optional): burn-rate runway forecast, low-quota / stale-probe notifications.

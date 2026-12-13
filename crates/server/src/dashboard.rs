@@ -4,23 +4,18 @@ use axum::{
     Json,
 };
 use protocol::{
-    DashboardMeResponse, DashboardSummaryResponse, DeviceBreakdown, InstallGuideResponse,
-    MemberUsageSummary, ModelBreakdown, ProbeStatus, QuotaPoolSnapshot, QuotaPoolView,
-    SourceBreakdown, TimeRange, TimeSeriesPoint, UsageTotals, VisibilityMode,
+    DashboardMeResponse, DashboardSummaryResponse, DashboardTrend, DeviceBreakdown,
+    InstallGuideResponse, MemberUsageSummary, ModelBreakdown, PoolUsage, ProbeStatus,
+    QuotaPoolSnapshot, QuotaPoolView, RangeQuery, SourceBreakdown, TimeRange, TimeSeriesPoint,
+    UsageTotals, VisibilityMode,
 };
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row};
-use serde::Deserialize;
 
 use crate::{
     db::{now, parse_enum, settings},
     pricing::canonical_model,
     App, Error, PricingCatalog,
 };
-
-#[derive(Deserialize)]
-pub(crate) struct RangeQuery {
-    range: Option<TimeRange>,
-}
 
 type Range = Result<Query<RangeQuery>, QueryRejection>;
 
@@ -32,7 +27,10 @@ fn read_range(query: Range) -> Result<TimeRange, Error> {
 const SUMS: &str = "COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.cached_tokens), 0),
     COALESCE(SUM(u.output_tokens), 0), COALESCE(SUM(u.thinking_tokens), 0),
     COALESCE(SUM(u.request_count), 0), SUM(COALESCE(u.est_cost_usd,
-        estimate_usd(u.model, u.input_tokens, u.cached_tokens, u.output_tokens)))";
+        estimate_usd(u.model, u.input_tokens, u.cached_tokens, u.output_tokens))),
+    COUNT(*) FILTER (WHERE u.est_cost_usd IS NULL
+        AND u.input_tokens + u.cached_tokens + u.output_tokens + u.request_count > 0
+        AND estimate_usd(u.model,u.input_tokens,u.cached_tokens,u.output_tokens) IS NULL) > 0";
 
 const NONEMPTY: &str = "HAVING SUM(u.input_tokens + u.cached_tokens + u.output_tokens) > 0
     OR SUM(u.request_count) > 0";
@@ -40,6 +38,15 @@ const NONEMPTY: &str = "HAVING SUM(u.input_tokens + u.cached_tokens + u.output_t
 // Pin one immutable catalog snapshot across all queries in this dashboard request.
 fn register_pricing(conn: &Connection, catalog: PricingCatalog) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("pool", 1, flags, |ctx| {
+        let model = ctx.get_raw(0).as_str()?;
+        let name = canonical_model(model.rsplit('/').next().unwrap_or(model)).to_ascii_lowercase();
+        Ok(match name.split(['-', '_', ' ']).next() {
+            Some("gemini") => Some("Gemini"),
+            Some("claude" | "gpt") => Some("Claude & GPT"),
+            _ => None,
+        })
+    })?;
     conn.create_scalar_function("canonical_model", 1, flags, |ctx| {
         Ok(canonical_model(ctx.get_raw(0).as_str()?).to_owned())
     })?;
@@ -63,6 +70,7 @@ fn totals(row: &Row<'_>, offset: usize) -> rusqlite::Result<UsageTotals> {
         thinking_tokens: row.get(offset + 3)?,
         request_count: row.get(offset + 4)?,
         est_cost_usd: row.get(offset + 5)?,
+        partial: row.get::<_, Option<f64>>(offset + 5)?.is_some() && row.get(offset + 6)?,
     })
 }
 
@@ -182,14 +190,19 @@ pub(crate) async fn me(
     headers: HeaderMap,
     query: Range,
 ) -> Result<Json<DashboardMeResponse>, Error> {
-    let catalog = app.pricing.read().await.clone();
-    app.web(&headers, false, move |db, member| {
-        register_pricing(&db.conn, catalog)?;
+    let token = crate::session_cookie(&headers)
+        .ok_or(Error::Unauthorized)?
+        .to_owned();
+    let pricing = app.pricing.clone();
+    app.run(move |db| {
+        let tx = db.conn.unchecked_transaction()?;
+        let member = db.verify_session(&token)?;
+        register_pricing(&tx, pricing.blocking_read().clone())?;
         let range = read_range(query)?;
         let ts = now();
         let start = ts - range.seconds();
         let bindings = params![member.id, start, ts];
-        let tx = db.conn.transaction()?;
+        let trend = trend(&tx, member.id, range, start, ts)?;
         let member_filter = "WHERE u.member_id = ?1 AND u.bucket_start BETWEEN ?2 AND ?3";
         let filter = format!("{member_filter} AND {FAMILY_SOURCE}");
         let overall = tx.query_row(
@@ -220,7 +233,7 @@ pub(crate) async fn me(
         ))?.query_map(bindings, |r| Ok(TimeSeriesPoint { bucket_start: r.get(0)?, totals: totals(r, 1)? }))?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        Ok(Json(DashboardMeResponse { range, totals: overall, by_source, by_model, pilot_by_model, by_device, time_series }))
+        Ok(Json(DashboardMeResponse { trend: Some(trend), range, totals: overall, by_source, by_model, pilot_by_model, by_device, time_series }))
     }).await
 }
 
@@ -251,4 +264,99 @@ pub(crate) async fn install_guide(
         }))
     })
     .await
+}
+
+fn trend(
+    conn: &Connection,
+    viewer_id: i64,
+    range: TimeRange,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<DashboardTrend> {
+    let config = settings(conn)?;
+    let reveal = config.visibility_mode == VisibilityMode::Transparent;
+    let base_seconds = match range {
+        TimeRange::Hours5 => 300,
+        TimeRange::Days7 => 3600,
+        TimeRange::Days30 => 21600,
+    };
+    let filter = format!("u.bucket_start BETWEEN ?2 AND ?3 AND {FAMILY_SOURCE}");
+    // Group by projected identity only. In anonymous mode every peer has the same null keys.
+    let usage = conn
+        .prepare(&format!(
+            "SELECT pool(u.model),
+             ?2 + (MIN(u.bucket_start,?3-1)-?2)/?4*?4,
+             CASE WHEN m.id=?1 OR ?5 THEN m.id END,
+             CASE WHEN m.id=?1 OR ?5 THEN m.name END,
+             m.id=?1, CASE WHEN m.id=?1 THEN canonical_model(u.model) END, {SUMS}
+             FROM usage_buckets u JOIN members m ON m.id=u.member_id
+             WHERE {filter} AND pool(u.model) IS NOT NULL
+             GROUP BY 1,2,3,4,5,6 {NONEMPTY} ORDER BY 1,2,5 DESC,3,6"
+        ))?
+        .query_map(params![viewer_id, start, end, base_seconds, reveal], |r| {
+            Ok(PoolUsage {
+                pool: r.get(0)?,
+                at: r.get(1)?,
+                member_id: r.get(2)?,
+                member_name: r.get(3)?,
+                is_self: r.get(4)?,
+                model: r.get(5)?,
+                amount: totals(r, 6)?.into(),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let unassigned = conn
+        .query_row(
+            &format!("SELECT {SUMS} FROM usage_buckets u WHERE {filter} AND pool(u.model) IS NULL"),
+            params![viewer_id, start, end],
+            |r| totals(r, 0),
+        )?
+        .into();
+    Ok(DashboardTrend {
+        viewer_id,
+        visibility_mode: config.visibility_mode,
+        start,
+        end,
+        base_seconds,
+        sample_seconds: config.quota_interval_minutes * 60,
+        stale_seconds: config.probe_stale_minutes * 60,
+        usage,
+        unassigned,
+        history: history(conn, start, end)?,
+    })
+}
+
+fn history(
+    conn: &Connection,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<Vec<protocol::Observation>> {
+    let mut statement = conn.prepare(
+        "SELECT captured_at,pool_name,remaining_5h_pct,reset_5h_at,remaining_7d_pct,reset_7d_at
+         FROM quota_snapshots
+         WHERE pool_name = ?1 AND captured_at BETWEEN COALESCE(
+             (SELECT MAX(captured_at) FROM quota_snapshots WHERE pool_name = ?1 AND captured_at < ?2), ?2
+         ) AND ?3
+         ORDER BY captured_at DESC, id DESC",
+    )?;
+    let mut result = Vec::new();
+    for pool in ["Gemini", "Claude & GPT"] {
+        let mut rows = statement
+            .query_map(params![pool, start, end], |r| {
+                Ok(protocol::Observation {
+                    at: r.get(0)?,
+                    snapshot: QuotaPoolSnapshot {
+                        pool_name: r.get(1)?,
+                        remaining_5h_pct: r.get(2)?,
+                        reset_5h_at: r.get(3)?,
+                        remaining_7d_pct: r.get(4)?,
+                        reset_7d_at: r.get(5)?,
+                    },
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.dedup_by_key(|r| r.at);
+        result.extend(rows.into_iter().rev());
+    }
+    Ok(result)
 }

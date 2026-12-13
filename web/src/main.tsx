@@ -98,7 +98,7 @@ function Dashboard({ version }: { version?: string }) {
         </fieldset>}
       </div>
       {page.href === '/' && <Overview range={range} expired={expired} />}
-      {page.href === '/me' && <MyDetails range={range} expired={expired} />}
+      {page.href === '/me' && <MyDetails key={viewer.id} viewerId={viewer.id} range={range} expired={expired} />}
       {page.href === '/install' && <Install expired={expired} />}
       {page.href === '/settings' && <SettingsPage viewer={viewer} updated={updateViewer} expired={expired} version={version} />}
     </main>}

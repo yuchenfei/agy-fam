@@ -12,6 +12,7 @@ export type Usage = {
   output_tokens: number
   thinking_tokens: number
   request_count: number
+  partial?: boolean
   est_cost_usd: number | null
 }
 export type Summary = {
@@ -29,7 +30,29 @@ export type Summary = {
   }[]
   members: { member_id: number | null; member_name: string | null; is_self: boolean; totals: Usage }[]
 }
+export type Amount = { tokens: number; requests: number; usd: number | null; partial: boolean }
+export type Trend = {
+  viewer_id: number
+  visibility_mode: Visibility
+  start: number
+  end: number
+  base_seconds: number
+  sample_seconds: number
+  stale_seconds: number
+  usage: {
+    pool: string
+    at: number
+    is_self: boolean
+    member_id: number | null
+    member_name: string | null
+    model: string | null
+    amount: Amount
+  }[]
+  history: (Omit<Summary['quota_pools'][number], 'captured_at' | 'source_device_id'> & { at: number })[]
+  unassigned: Amount
+}
 export type Details = {
+  trend?: Trend
   range: Range
   totals: Usage
   by_source: { source: string; totals: Usage }[]

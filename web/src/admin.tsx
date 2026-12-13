@@ -87,7 +87,7 @@ function GlobalSettingsForm({ current, onSaved, expired }: {
     <fieldset className="settings-fields" disabled={busy} aria-label="看板设置">
       <label>成员用量可见度<select name="visibility_mode" defaultValue={current.visibility_mode}>
         <option value="transparent">透明</option><option value="anonymous_others">匿名他人</option>
-      </select></label>
+      </select><small>实名透明模式会向所有成员展示每位成员的显示名和分时用量。</small></label>
       <label>用量同步周期（分钟）
         <input type="number" name="usage_interval_minutes" min={intervalMin} max={intervalMax} step={1}
           defaultValue={current.usage_interval_minutes} required />
