@@ -69,6 +69,8 @@
 .pool-grid, .breakdown-grid { display: grid; gap: 1rem; }
 .pool-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
 .breakdown-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); }
+.breakdown-grid :is(th, td) { padding-inline: .35rem; }
+.table-scroll + .table-scroll { margin-top: .75rem; border-top: 1px solid var(--line); }
 .quota-card { display: grid; gap: 1rem; border-top: 3px solid var(--accent); }
 .quota-window { display: grid; gap: .3rem; }
 .quota-window strong { font-size: 1.2rem; }

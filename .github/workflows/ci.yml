@@ -25,11 +25,12 @@ jobs:
         with:
           components: rustfmt
 
-      - name: Build frontend
+      - name: Build and test frontend
         working-directory: web
         run: |
           npm ci
           npm run build
+          npm test
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check

@@ -8,12 +8,13 @@ use protocol::{
     MemberUsageSummary, ModelBreakdown, ProbeStatus, QuotaPoolSnapshot, QuotaPoolView,
     SourceBreakdown, TimeRange, TimeSeriesPoint, UsageTotals, VisibilityMode,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row};
 use serde::Deserialize;
 
 use crate::{
     db::{now, parse_enum, settings},
-    App, Error,
+    pricing::canonical_model,
+    App, Error, PricingCatalog,
 };
 
 #[derive(Deserialize)]
@@ -30,7 +31,26 @@ fn read_range(query: Range) -> Result<TimeRange, Error> {
 
 const SUMS: &str = "COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.cached_tokens), 0),
     COALESCE(SUM(u.output_tokens), 0), COALESCE(SUM(u.thinking_tokens), 0),
-    COALESCE(SUM(u.request_count), 0), SUM(u.est_cost_usd)";
+    COALESCE(SUM(u.request_count), 0), SUM(COALESCE(u.est_cost_usd,
+        estimate_usd(u.model, u.input_tokens, u.cached_tokens, u.output_tokens)))";
+
+const NONEMPTY: &str = "HAVING SUM(u.input_tokens + u.cached_tokens + u.output_tokens) > 0
+    OR SUM(u.request_count) > 0";
+
+// Pin one immutable catalog snapshot across all queries in this dashboard request.
+fn register_pricing(conn: &Connection, catalog: PricingCatalog) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("canonical_model", 1, flags, |ctx| {
+        Ok(canonical_model(ctx.get_raw(0).as_str()?).to_owned())
+    })?;
+    conn.create_scalar_function("estimate_usd", 4, flags, move |ctx| {
+        // A member with no matching usage still has a left join row.
+        let Some(model) = ctx.get_raw(0).as_str_or_null()? else {
+            return Ok(None);
+        };
+        Ok(catalog.estimate(model, ctx.get(1)?, ctx.get(2)?, ctx.get(3)?))
+    })
+}
 
 // Older collectors reported OAuth usage under `hermes`.
 const FAMILY_SOURCE: &str = "u.source NOT IN ('hermes-pilot', 'hermes')";
@@ -136,7 +156,9 @@ pub(crate) async fn summary(
     headers: HeaderMap,
     query: Range,
 ) -> Result<Json<DashboardSummaryResponse>, Error> {
-    app.web(&headers, false, |db, member| {
+    let catalog = app.pricing.read().await.clone();
+    app.web(&headers, false, move |db, member| {
+        register_pricing(&db.conn, catalog)?;
         let range = read_range(query)?;
         let ts = now();
         let tx = db.conn.transaction()?;
@@ -160,7 +182,9 @@ pub(crate) async fn me(
     headers: HeaderMap,
     query: Range,
 ) -> Result<Json<DashboardMeResponse>, Error> {
-    app.web(&headers, false, |db, member| {
+    let catalog = app.pricing.read().await.clone();
+    app.web(&headers, false, move |db, member| {
+        register_pricing(&db.conn, catalog)?;
         let range = read_range(query)?;
         let ts = now();
         let start = ts - range.seconds();
@@ -173,16 +197,21 @@ pub(crate) async fn me(
         )?;
         let by_source = tx.prepare(&format!(
             "SELECT u.source, {SUMS} FROM usage_buckets u {member_filter} AND u.source <> 'hermes'
-             GROUP BY u.source ORDER BY u.source",
+             GROUP BY u.source {NONEMPTY} ORDER BY u.source",
         ))?.query_map(bindings, |r| Ok(SourceBreakdown { source: r.get(0)?, totals: totals(r, 1)? }))?
             .collect::<rusqlite::Result<_>>()?;
-        let by_model = tx.prepare(&format!(
-            "SELECT u.model, {SUMS} FROM usage_buckets u {filter} GROUP BY u.model ORDER BY u.model",
-        ))?.query_map(bindings, |r| Ok(ModelBreakdown { model: r.get(0)?, totals: totals(r, 1)? }))?
-            .collect::<rusqlite::Result<_>>()?;
+        let models = |condition: &str| {
+            tx.prepare(&format!(
+                "SELECT canonical_model(u.model), {SUMS} FROM usage_buckets u {member_filter}
+                 AND {condition} GROUP BY 1 {NONEMPTY} ORDER BY 1",
+            ))?.query_map(bindings, |r| Ok(ModelBreakdown { model: r.get(0)?, totals: totals(r, 1)? }))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        };
+        let by_model = models(FAMILY_SOURCE)?;
+        let pilot_by_model = models("u.source = 'hermes-pilot'")?;
         let by_device = tx.prepare(&format!(
             "SELECT d.id, d.device_name, d.os, {SUMS} FROM usage_buckets u JOIN devices d ON d.id = u.device_id
-             {filter} GROUP BY d.id ORDER BY d.id",
+             {filter} GROUP BY d.id {NONEMPTY} ORDER BY d.id",
         ))?.query_map(bindings, |r| Ok(DeviceBreakdown {
             device_id: r.get(0)?, device_name: r.get(1)?, os: parse_enum(r, 2)?, totals: totals(r, 3)?,
         }))?.collect::<rusqlite::Result<_>>()?;
@@ -191,7 +220,7 @@ pub(crate) async fn me(
         ))?.query_map(bindings, |r| Ok(TimeSeriesPoint { bucket_start: r.get(0)?, totals: totals(r, 1)? }))?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        Ok(Json(DashboardMeResponse { range, totals: overall, by_source, by_model, by_device, time_series }))
+        Ok(Json(DashboardMeResponse { range, totals: overall, by_source, by_model, pilot_by_model, by_device, time_series }))
     }).await
 }
 

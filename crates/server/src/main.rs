@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf};
 
-use server::{router_with_binaries_dir, BootstrapAdmin, Database};
+use server::{router_with_pricing, BootstrapAdmin, Database, PricingCatalog};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -44,9 +44,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     eprintln!("Listening on {}", listener.local_addr()?);
+    let pricing = std::sync::Arc::new(tokio::sync::RwLock::new(PricingCatalog::default()));
+    tokio::spawn(PricingCatalog::refresh_daily(pricing.clone()));
     axum::serve(
         listener,
-        router_with_binaries_dir(db, &public_url, binaries_dir)
+        router_with_pricing(db, &public_url, binaries_dir, pricing)
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await?;

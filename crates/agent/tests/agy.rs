@@ -101,3 +101,58 @@ fn prefers_sqlite_and_reads_model_from_generation_metadata() {
     let mut state = serde_json::from_value(saved).unwrap();
     assert_eq!(parser.scan(&mut state, 300).unwrap(), result);
 }
+
+#[test]
+fn version_one_cursor_redecodes_unchanged_sqlite_model_ids() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("conversations/example-session.db");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB)",
+    )
+    .unwrap();
+    let ids = [1404u16, 1405, 1535];
+    for (idx, id) in ids.into_iter().enumerate() {
+        // Timestamp 301, usage with a two-byte model varint and one input token.
+        let metadata = [
+            0x0a,
+            3,
+            8,
+            0xad,
+            2,
+            0x4a,
+            5,
+            8,
+            (id as u8) | 0x80,
+            (id >> 7) as u8,
+            16,
+            1,
+        ];
+        conn.execute(
+            "INSERT INTO steps VALUES (?1,15,3,?2)",
+            params![idx, metadata.as_slice()],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let parser = AgyParser::new("agy-cli", vec![home.path().into()]);
+    let mut state = SourceState::default();
+    parser.scan(&mut state, 300).unwrap();
+    let mut saved = serde_json::to_value(state).unwrap();
+    let roots = saved["agy"]["agy-cli"]["roots"].as_object_mut().unwrap();
+    let session = &mut roots.values_mut().next().unwrap()["example-session"];
+    session["sqlite_decode_version"] = 1.into();
+    for (idx, id) in ids.into_iter().enumerate() {
+        session["sqlite"][idx.to_string()]["model"] =
+            format!("MODEL_PLACEHOLDER_M{}", id - 1000).into();
+    }
+    let mut restored = serde_json::from_value(saved).unwrap();
+    let buckets = parser.scan(&mut restored, 300).unwrap();
+    let mut counts: Vec<_> = buckets
+        .iter()
+        .map(|b| (b.model.as_str(), b.input_tokens))
+        .collect();
+    counts.sort_unstable();
+    assert_eq!(counts, [("claude-sonnet-5-5", 2), ("gemini-4-neon", 1)]);
+}

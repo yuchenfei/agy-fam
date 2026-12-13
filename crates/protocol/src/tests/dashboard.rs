@@ -96,14 +96,19 @@ fn dashboard_summary_round_trips_quota_probe_and_anonymous_members() {
 
 #[test]
 fn dashboard_me_round_trips_every_breakdown_and_series_point() {
-    round_trip::<DashboardMeResponse>(json!({
+    let mut wire = json!({
         "range": "5h",
         "totals": totals_wire(),
         "by_source": [{"source": "agy-cli", "totals": totals_wire()}],
         "by_model": [{"model": "gemini", "totals": totals_wire()}],
+        "pilot_by_model": [{"model": "pilot", "totals": totals_wire()}],
         "by_device": [{"device_id": "device-1", "device_name": "Collector", "os": "macos", "totals": totals_wire()}],
         "time_series": [{"bucket_start": 300, "totals": totals_wire()}]
-    }));
+    });
+    round_trip::<DashboardMeResponse>(wire.clone());
+    wire.as_object_mut().unwrap().remove("pilot_by_model");
+    let legacy: DashboardMeResponse = serde_json::from_value(wire).unwrap();
+    assert!(legacy.pilot_by_model.is_empty());
 }
 
 #[test]

@@ -11,6 +11,46 @@ export const message = (error: unknown) => error instanceof ApiError ? error.mes
 export const osLabel = { macos: 'macOS', linux: 'Linux', windows: 'Windows' }
 export const roleLabel = { admin: '管理员', member: '成员' }
 
+const compactNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false }).format
+const tokenUnits = [
+  [1_000_000_000, 'B'],
+  [1_000_000, 'M'],
+  [1_000, 'K'],
+] as const
+
+function formatTokens(value: number) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  if (value < 1_000) return count(value)
+  for (let i = tokenUnits.length - 1; i >= 0; i--) {
+    const [scale, unit] = tokenUnits[i]
+    const scaled = Math.round((value / scale) * 100) / 100
+    if (scaled < 1_000 || i === 0) return compactNumber(scaled) + unit
+  }
+  return count(value)
+}
+
+export function Tokens({ value }: { value: number }) {
+  if (!Number.isFinite(value) || value < 0) return <>—</>
+  return <span title={count(value)}>{formatTokens(value)}</span>
+}
+
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format
+const exactDollars = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 6,
+}).format
+
+function formatCost(value: number) {
+  return value > 0 && value < 0.01 ? '<$0.01' : dollars(value)
+}
+
+export function Cost({ value }: { value: number | null | undefined }) {
+  if (value == null || !Number.isFinite(value) || value < 0) return <>—</>
+  return <span title={`${exactDollars(value)}（按官方 API 标价估算）`}>{formatCost(value)}</span>
+}
+
 export function useClock() {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {

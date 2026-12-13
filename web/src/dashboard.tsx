@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { api, type Details, type Range, type Summary, type Usage } from './api'
-import { age, count, dateTime, Empty, LoadState, osLabel, percent, ratio, Table, total, useClock, useResource } from './ui'
+import { age, Cost, count, dateTime, Empty, LoadState, osLabel, percent, ratio, Table, Tokens, total, useClock, useResource } from './ui'
 
 type Props = { range: Range; expired: () => void }
 
@@ -32,6 +32,14 @@ function Probe({ probe, now }: { probe: Summary['probe_status']; now: number }) 
   </span>
 }
 
+function UsageCells({ totals }: { totals: Usage }) {
+  return <>
+    <td><Tokens value={total(totals)} /></td>
+    <td>{count(totals.request_count)}</td>
+    <td><Cost value={totals.est_cost_usd} /></td>
+  </>
+}
+
 export function Overview({ range, expired }: Props) {
   const load = useCallback((signal: AbortSignal) => api.summary(range, signal), [range])
   const { data, error, retry } = useResource(load, expired, 30_000)
@@ -52,10 +60,10 @@ export function Overview({ range, expired }: Props) {
     <section className="panel" aria-labelledby="member-usage-title">
       <div className="section-heading"><h2 id="member-usage-title">成员用量对比</h2><span className="muted">{data.visibility_mode === 'transparent' ? '实名透明' : '其他成员合计'}</span></div>
       {data.members.length === 0 ? <Empty>该时段暂无成员用量</Empty> :
-        <Table columns={['成员', '总 Token', '调用次数', '缓存命中率', 'Token 占比']}>
+        <Table columns={['成员', '总 Token', '调用次数', '等效费用', '缓存命中率', 'Token 占比']}>
           {data.members.map(({ member_id, member_name, is_self, totals }) => <tr key={member_id ?? 'others'} className={is_self ? 'self' : ''}>
             <th scope="row">{member_name ?? (is_self ? '自己' : '其他成员')}{is_self && member_name && <span className="self-label">我</span>}</th>
-            <td>{count(total(totals))}</td><td>{count(totals.request_count)}</td>
+            <UsageCells totals={totals} />
             <td>{ratio(totals.cached_tokens, totals.input_tokens + totals.cached_tokens)}</td><td>{ratio(total(totals), all)}</td>
           </tr>)}
         </Table>}
@@ -87,17 +95,17 @@ function Trend({ data, now }: { data: Details; now: number }) {
         <div className="chart-bar" style={{ height: `${(value / peak) * 100}%` }} />
       </div>)}
     </div>
-    <figcaption className="flex flex-wrap justify-between gap-x-4 muted"><span>{dateTime(start)}</span><span>峰值 {count(Math.max(...values))} Token</span><span>{dateTime(now)}</span></figcaption>
+    <figcaption className="flex flex-wrap justify-between gap-x-4 muted"><span>{dateTime(start)}</span><span>峰值 <Tokens value={Math.max(...values)} /> Token</span><span>{dateTime(now)}</span></figcaption>
     <details className="mt-4"><summary>查看时间段数据</summary><Table columns={['时间段起点', '总 Token']}>
-      {values.map((value, index) => <tr key={index}><th scope="row">{dateTime(start + index * width)}</th><td>{count(value)}</td></tr>)}
+      {values.map((value, index) => <tr key={index}><th scope="row">{dateTime(start + index * width)}</th><td><Tokens value={value} /></td></tr>)}
     </Table></details>
   </figure>
 }
 
 function Breakdown({ title, rows }: { title: string; rows: { key: string; label: string; totals: Usage }[] }) {
   return <section className="panel"><h2>{title}</h2>{rows.length === 0 ? <Empty>该时段暂无用量</Empty> :
-    <Table columns={['名称', '总 Token', '调用次数']}>
-      {rows.map(({ key, label, totals }) => <tr key={key}><th scope="row">{label}</th><td>{count(total(totals))}</td><td>{count(totals.request_count)}</td></tr>)}
+    <Table columns={['名称', '总 Token', '调用次数', '等效费用']}>
+      {rows.map(({ key, label, totals }) => <tr key={key}><th scope="row">{label}</th><UsageCells totals={totals} /></tr>)}
     </Table>}
   </section>
 }
@@ -109,7 +117,13 @@ export function MyDetails({ range, expired }: Props) {
   const pilot = data.by_source.find(({ source }) => source === 'hermes-pilot')
   const familySources = data.by_source.filter(({ source }) => source !== 'hermes-pilot')
   return <div className="stack">
-    <section className="panel"><div className="section-heading"><h2>家庭池 Token 用量趋势</h2><span>{count(total(data.totals))} Token · {count(data.totals.request_count)} 次调用</span></div><Trend data={data} now={Date.now() / 1000} /></section>
+    <section className="panel">
+      <div className="section-heading">
+        <h2>家庭池 Token 用量趋势</h2>
+        <span><Tokens value={total(data.totals)} /> Token · {count(data.totals.request_count)} 次调用 · 等效费用 <Cost value={data.totals.est_cost_usd} /></span>
+      </div>
+      <Trend data={data} now={Date.now() / 1000} />
+    </section>
     <div className="breakdown-grid">
       <Breakdown title="按采集源" rows={familySources.map(({ source, totals }) => ({ key: source, label: source, totals }))} />
       <Breakdown title="按模型" rows={data.by_model.map(({ model, totals }) => ({ key: model, label: model, totals }))} />
@@ -117,9 +131,15 @@ export function MyDetails({ range, expired }: Props) {
     </div>
     {pilot && <section className="panel" aria-labelledby="hermes-pilot-title">
       <h2 id="hermes-pilot-title">Hermes 独立试点额度（不计入家庭池）</h2>
-      <Table columns={['总 Token', '调用次数']}>
-        <tr><td>{count(total(pilot.totals))}</td><td>{count(pilot.totals.request_count)}</td></tr>
+      <Table columns={['总 Token', '调用次数', '等效费用']}>
+        <tr><UsageCells totals={pilot.totals} /></tr>
       </Table>
+      {data.pilot_by_model && data.pilot_by_model.length > 0 &&
+        <Table columns={['模型', '总 Token', '调用次数', '等效费用']}>
+          {data.pilot_by_model.map(({ model, totals }) => <tr key={model}>
+            <th scope="row">{model}</th><UsageCells totals={totals} />
+          </tr>)}
+        </Table>}
     </section>}
   </div>
 }

@@ -123,6 +123,8 @@ pub struct DashboardMeResponse {
     pub totals: UsageTotals,
     pub by_source: Vec<SourceBreakdown>,
     pub by_model: Vec<ModelBreakdown>,
+    #[serde(default)]
+    pub pilot_by_model: Vec<ModelBreakdown>,
     pub by_device: Vec<DeviceBreakdown>,
     pub time_series: Vec<TimeSeriesPoint>,
 }

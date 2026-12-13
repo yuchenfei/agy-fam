@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
+
+const vite = await createServer({
+  root: fileURLToPath(new URL('..', import.meta.url)),
+  configFile: false,
+  // Static rendering skips effects. Supply the loaded API response synchronously.
+  plugins: [{
+    name: 'dashboard-fixture',
+    enforce: 'pre',
+    resolveId: (id) => id === './ui' ? 'virtual:loaded-ui' : undefined,
+    load: (id) => id === 'virtual:loaded-ui' ? `
+      export * from '/src/ui.tsx'
+      export const resource = {}
+      export const useResource = () => resource
+    ` : undefined,
+  }],
+  optimizeDeps: { noDiscovery: true },
+  server: { middlewareMode: true, ws: false, watch: null },
+})
+after(() => vite.close())
+
+const { Tokens, Cost } = await vite.ssrLoadModule('/src/ui.tsx')
+const { Overview, MyDetails } = await vite.ssrLoadModule('/src/dashboard.tsx')
+const { resource } = await vite.ssrLoadModule('virtual:loaded-ui')
+const render = (component, props) => renderToStaticMarkup(createElement(component, props))
+
+test('token counts use compact units and retain exact counts on hover', () => {
+  for (const value of [NaN, Infinity, -1]) {
+    assert.equal(render(Tokens, { value }), '—')
+  }
+  for (const [value, label, exact] of [
+    [999, '999', '999'],
+    [1000, '1K', '1,000'],
+    [1200, '1.2K', '1,200'],
+    [999_994, '999.99K', '999,994'],
+    [999_995, '1M', '999,995'],
+    [999_999, '1M', '999,999'],
+    [1_000_000, '1M', '1,000,000'],
+    [12_341_234, '12.34M', '12,341,234'],
+    [999_999_999, '1B', '999,999,999'],
+    [1_000_000_000, '1B', '1,000,000,000'],
+    [1_500_000_000, '1.5B', '1,500,000,000'],
+  ]) {
+    assert.equal(render(Tokens, { value }), `<span title="${exact}">${label}</span>`)
+  }
+})
+
+test('costs distinguish unavailable estimates, zero and fractions of a cent', () => {
+  for (const value of [null, undefined, NaN, Infinity, -Infinity, -0.5]) {
+    assert.equal(render(Cost, { value }), '—')
+  }
+  for (const [value, label, exact] of [
+    [0, '$0.00', '$0.00'],
+    [0.000012, '&lt;$0.01', '$0.000012'],
+    [0.01, '$0.01', '$0.01'],
+    [0.1 + 0.2, '$0.30', '$0.30'],
+    [12.3456, '$12.35', '$12.3456'],
+  ]) {
+    assert.equal(render(Cost, { value }), `<span title="${exact}（按官方 API 标价估算）">${label}</span>`)
+  }
+})
+
+const totals = {
+  input_tokens: 1000, cached_tokens: 150, output_tokens: 50, thinking_tokens: 10,
+  request_count: 3, est_cost_usd: 1.23,
+}
+
+test('overview shows member tokens and estimated cost alongside request count', () => {
+  resource.data = {
+    probe_status: { last_seen_at: null }, quota_pools: [], visibility_mode: 'transparent',
+    members: [{ member_id: 1, member_name: '测试成员', is_self: true, totals }],
+  }
+  const markup = render(Overview, { range: '5h' })
+  assert.match(markup, /等效费用/)
+  assert.match(markup, /1\.2K<\/span><\/td><td>3<\/td><td><span[^>]*>\$1\.23/)
+})
+
+const pilot = { ...totals, input_tokens: 2300, request_count: 6, est_cost_usd: 4.56 }
+const details = {
+  range: '5h', totals,
+  by_source: [{ source: 'hermes', totals }, { source: 'hermes-pilot', totals: pilot }],
+  by_model: [{ model: 'family-model', totals }],
+  by_device: [{ device_id: 'test', device_name: '测试设备', os: 'linux', totals }],
+  time_series: [{ bucket_start: 0, totals }],
+}
+
+test('family summary, trend and breakdowns show compact counts and keep pilot usage separate', () => {
+  resource.data = details
+  const [family] = render(MyDetails, { range: '5h' }).split('Hermes 独立试点额度')
+  assert.match(family, /1\.2K<\/span> Token · 3 次调用.*\$1\.23/)
+  assert.match(family, / · 1,200 Token"/)
+  assert.match(family, /峰值 <span[^>]*>1\.2K/)
+  assert.match(family, /<details.*1\.2K.*<\/details>/)
+  assert.equal(family.match(/>\$1\.23</g)?.length, 4)
+  assert.equal(family.match(/>1\.2K</g)?.length, 6)
+  assert.doesNotMatch(family, />hermes-pilot<|\$4\.56/)
+})
+
+test('pilot totals precede the optional per-model estimates', () => {
+  resource.data = { ...details, pilot_by_model: [
+    { model: 'pilot-a', totals },
+    { model: 'pilot-b', totals: { ...totals, est_cost_usd: 3.33 } },
+  ] }
+  const [family, card] = render(MyDetails, { range: '5h' }).split('Hermes 独立试点额度（不计入家庭池）')
+  assert.doesNotMatch(family, /pilot-a|pilot-b/)
+  assert.match(card, /2\.5K.*<td>6<\/td>.*\$4\.56.*模型/)
+  assert.match(card, /pilot-a.*1\.2K.*\$1\.23.*pilot-b.*1\.2K.*\$3\.33/)
+})
+
+test('old responses and empty pilot breakdowns show just the pilot totals', () => {
+  for (const data of [details, { ...details, pilot_by_model: [] }]) {
+    resource.data = data
+    const card = render(MyDetails, { range: '5h' }).split('Hermes 独立试点额度')[1]
+    assert.match(card, /2\.5K.*<td>6<\/td>.*\$4\.56/)
+    assert.doesNotMatch(card, /模型/)
+  }
+})

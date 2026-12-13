@@ -16,7 +16,7 @@ use std::{
 
 pub(super) type SnapshotStamp = (FileStamp, Option<FileStamp>);
 // Re-decode cached SQLite rows whenever the model or token interpretation changes.
-const DECODE_VERSION: u8 = 1;
+const DECODE_VERSION: u8 = 2;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(in crate::source) struct Cursor {

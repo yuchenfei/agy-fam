@@ -1377,3 +1377,66 @@ async fn ingest_explains_rejected_credentials() {
         }
     }
 }
+
+#[tokio::test]
+async fn dashboard_prices_each_bucket_before_grouping_and_hides_empty_breakdowns() {
+    let server = TestServer::new();
+    let login = server.login(WEB).await;
+    let admin = login.cookie();
+    let now = chrono::Utc::now().timestamp();
+    for (device, source, model, millions, requests, cost) in [
+        ("main", "agy-cli", "MODEL_PLACEHOLDER_M404", 1, 1, None),
+        ("main", "agy-cli", "MODEL_PLACEHOLDER_M405", 1, 1, Some(0.5)),
+        ("main", "agy-cli", "claude-sonnet-5-5", 1, 1, Some(0.0)),
+        ("main", "agy-cli", "google/Gemini-4-Neon-trial", 1, 1, None),
+        ("main", "agy-cli", "unknown", 1, 1, None),
+        ("main", "agy-cli", "request-only", 0, 1, None),
+        ("main", "hermes-pilot", "MODEL_PLACEHOLDER_M535", 1, 1, None),
+        ("main", "hermes-pilot", "gemini-4-neon", 1, 1, None),
+        ("empty", "empty-source", "empty-model", 0, 0, None),
+        ("empty", "hermes-pilot", "empty-pilot", 0, 0, None),
+    ] {
+        let mut body = usage(device, 0);
+        body["buckets"][0] = json!({
+            "source":source, "model":model, "bucket_start":now,
+            "input_tokens":millions*1_000_000, "cached_tokens":millions*2_000_000,
+            "output_tokens":millions*1_000_000, "thinking_tokens":millions*500_000,
+            "request_count":requests, "est_cost_usd":cost
+        });
+        ingest(&server, "usage", INGEST, body)
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    let me: DashboardMeResponse = server
+        .web("GET", "/api/v1/dashboard/me", admin, None)
+        .await
+        .ok_json(StatusCode::OK);
+    // Sonnet costs 12.2 plus explicit 0.5 and 0.0, Neon costs 18.3.
+    assert_eq!(me.totals.est_cost_usd, Some(31.0));
+    assert_eq!(me.totals.request_count, 6);
+    assert_eq!(summary(&server, admin).await.members[0].totals, me.totals);
+    assert_eq!(me.by_device.len(), 1);
+    assert_eq!(me.by_device[0].totals, me.totals);
+    assert_eq!(me.time_series.len(), 1);
+    assert_eq!(me.time_series[0].totals, me.totals);
+    assert_eq!(me.by_source.len(), 2);
+    assert_eq!(me.by_source[0].totals, me.totals);
+    assert_eq!(me.pilot_by_model.len(), 1);
+    let pilot = &me.pilot_by_model[0];
+    assert_eq!(pilot.model, "gemini-4-neon");
+    assert_eq!(pilot.totals.request_count, 2);
+    assert_eq!(pilot.totals.est_cost_usd, Some(36.6));
+    assert_eq!(me.by_source[1].totals, pilot.totals);
+    assert_eq!(me.by_model.len(), 4);
+    let model = |name| {
+        &me.by_model
+            .iter()
+            .find(|row| row.model == name)
+            .unwrap()
+            .totals
+    };
+    assert_eq!(model("claude-sonnet-5-5").request_count, 3);
+    assert_eq!(model("claude-sonnet-5-5").est_cost_usd, Some(12.7));
+    assert_eq!(model("unknown").est_cost_usd, None);
+    assert_eq!(model("request-only").request_count, 1);
+}

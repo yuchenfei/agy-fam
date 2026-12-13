@@ -6,6 +6,7 @@ mod db;
 mod distribution;
 mod error;
 mod ingest;
+mod pricing;
 
 use std::{
     path::{Path, PathBuf},
@@ -20,9 +21,10 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
+pub use pricing::PricingCatalog;
 use protocol::{MemberIdentity, Role};
 use serde_json::json;
-use tokio::sync::Semaphore;
+use tokio::sync::{RwLock, Semaphore};
 
 pub use db::{BootstrapAdmin, Database, GeneratedAdminTokens};
 pub use error::Error;
@@ -36,6 +38,7 @@ type Body<T> = Result<Json<T>, JsonRejection>;
 
 #[derive(Clone)]
 struct App {
+    pricing: Arc<RwLock<PricingCatalog>>,
     db: Arc<Mutex<Database>>,
     public_url: Arc<str>,
     binaries_dir: Arc<Path>,
@@ -48,7 +51,17 @@ pub fn router(db: Database, public_url: &str) -> Router {
 }
 
 pub fn router_with_binaries_dir(db: Database, public_url: &str, binaries_dir: PathBuf) -> Router {
+    router_with_pricing(db, public_url, binaries_dir, Arc::default())
+}
+
+pub fn router_with_pricing(
+    db: Database,
+    public_url: &str,
+    binaries_dir: PathBuf,
+    pricing: Arc<RwLock<PricingCatalog>>,
+) -> Router {
     let app = App {
+        pricing,
         db: Arc::new(Mutex::new(db)),
         public_url: public_url.trim_end_matches('/').into(),
         binaries_dir: binaries_dir.into(),

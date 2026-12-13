@@ -34,6 +34,7 @@ export type Details = {
   totals: Usage
   by_source: { source: string; totals: Usage }[]
   by_model: { model: string; totals: Usage }[]
+  pilot_by_model?: { model: string; totals: Usage }[]
   by_device: { device_id: string; device_name: string; os: Os; totals: Usage }[]
   time_series: { bucket_start: number; totals: Usage }[]
 }
