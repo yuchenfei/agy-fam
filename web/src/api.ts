@@ -19,6 +19,7 @@ export type Summary = {
   range: Range
   visibility_mode: Visibility
   probe_status: { stale: boolean; device_id: string | null; last_seen_at: number | null; stale_after_minutes: number }
+  quota_history?: Trend['history']
   quota_pools: {
     pool_name: string
     captured_at: number

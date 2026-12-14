@@ -19,6 +19,7 @@
 - **Phase 3A (Pricing & Interactive Trends)**:
   - Dynamic USD equivalent cost estimation (built-in catalog + 24h `models.dev` refresh), compact K/M/B tokens, Hermes pilot per-model breakdown.
   - Interactive dual-pool ECharts trends on `/me` (shared viewport, dynamic granularity zoom, member/model & remaining/consumed views, desktop hover readout, mobile tap readout, visibility-aware polling).
+  - Overview quota cards with elapsed pace cursors, deviation labels, independent 5h/7d native SVG sparklines (with persistent visibility toggle, hover readout, and click-to-zoom), server-side 7-day flat-segment downsampling, and linear-regression ETA runway forecast.
 
 ## Verification
 
@@ -37,5 +38,4 @@ RUSTFLAGS=-Dwarnings cargo test -p server --test charts_browser -- --ignored
 
 ## Optional Backlog
 
-- Burn-rate runway forecast.
 - Low-quota / stale-probe notifications (Webhook / Telegram).

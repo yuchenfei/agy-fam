@@ -77,10 +77,15 @@ fn total_tokens_counts_cached_input_and_output_once() {
 
 #[test]
 fn dashboard_summary_round_trips_quota_probe_and_anonymous_members() {
-    let wire = json!({
+    let mut wire = json!({
         "range": "7d",
         "visibility_mode": "anonymous_others",
         "probe_status": {"stale": true, "device_id": null, "last_seen_at": null, "stale_after_minutes": 30},
+        "quota_history": [{
+            "pool_name": "Gemini", "at": 301,
+            "remaining_5h_pct": 0.0, "reset_5h_at": 3600,
+            "remaining_7d_pct": null, "reset_7d_at": null
+        }],
         "quota_pools": [{
             "pool_name": "Gemini", "captured_at": 301, "source_device_id": "device-1",
             "remaining_5h_pct": 0.0, "reset_5h_at": 3600,
@@ -91,7 +96,10 @@ fn dashboard_summary_round_trips_quota_probe_and_anonymous_members() {
             {"member_id": null, "member_name": null, "is_self": false, "totals": totals_wire()}
         ]
     });
-    round_trip::<DashboardSummaryResponse>(wire);
+    round_trip::<DashboardSummaryResponse>(wire.clone());
+    wire.as_object_mut().unwrap().remove("quota_history");
+    let legacy: DashboardSummaryResponse = serde_json::from_value(wire).unwrap();
+    assert!(legacy.quota_history.is_empty());
 }
 
 #[test]

@@ -1016,6 +1016,45 @@ async fn usage_heartbeat_returns_the_authenticated_members_current_google_email(
 }
 
 #[tokio::test]
+async fn five_hour_summary_keeps_seven_days_of_quota_changes_and_gap_edges() {
+    let server = TestServer::new();
+    let admin = server.login(WEB).await;
+    let start = chrono::Utc::now().timestamp() - 6 * 86400;
+    for minute in [-2880, 0, 1, 2, 3, 4, 5, 6, 50, 51, 52] {
+        let body = json!({
+            "protocol_version": PROTOCOL_VERSION, "device": usage("probe", 0)["device"],
+            "captured_at": start + minute * 60,
+            "pools": [{"pool_name": "Gemini",
+                       "remaining_5h_pct": if minute < 2 {90.0} else {89.95},
+                       "remaining_7d_pct": if minute < 3 {80.0} else {79.0},
+                       "reset_5h_at": start + if minute < 4 {3600} else {7200},
+                       "reset_7d_at": start + if minute < 5 {86400} else {172800}},
+                      {"pool_name": "Claude & GPT",
+                       "remaining_5h_pct": match minute {
+                           1 => 49.98,
+                           2 => 49.96,
+                           m if m >= 3 => 49.94,
+                           _ => 50.0,
+                       }}]
+        });
+        ingest(&server, "quota", INGEST, body)
+            .await
+            .expect_status(StatusCode::OK);
+    }
+    let response = summary(&server, admin.cookie()).await;
+    let minutes = |pool: &str| {
+        response
+            .quota_history
+            .iter()
+            .filter(|p| p.snapshot.pool_name == pool)
+            .map(|p| (p.at - start) / 60)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(minutes("Gemini"), [0, 2, 3, 4, 5, 6, 50, 52]);
+    assert_eq!(minutes("Claude & GPT"), [0, 3, 6, 50, 52]);
+}
+
+#[tokio::test]
 async fn quota_selects_latest_snapshot_per_pool_and_uses_configured_heartbeat_threshold() {
     let server = TestServer::new();
     let admin = server.login(WEB).await;

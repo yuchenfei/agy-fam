@@ -90,6 +90,8 @@ pub struct DashboardSummaryResponse {
     pub visibility_mode: VisibilityMode,
     pub probe_status: ProbeStatus,
     pub quota_pools: Vec<QuotaPoolView>,
+    #[serde(default)]
+    pub quota_history: Vec<Observation>,
     pub members: Vec<MemberUsageSummary>,
 }
 

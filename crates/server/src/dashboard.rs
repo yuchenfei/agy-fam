@@ -172,10 +172,15 @@ pub(crate) async fn summary(
         let tx = db.conn.transaction()?;
         let config = settings(&tx)?;
         let reveal = config.visibility_mode == VisibilityMode::Transparent;
+        let start = ts - TimeRange::Days7.seconds();
+        let mut observations = history(&tx, start, ts)?;
+        // The trends query also returns a baseline before the requested range.
+        observations.retain(|point| point.at >= start);
         let response = DashboardSummaryResponse {
             range,
             visibility_mode: config.visibility_mode,
             probe_status: probe_status(&tx, member.id, reveal, ts, config.probe_stale_minutes)?,
+            quota_history: downsample(&observations, i64::from(config.probe_stale_minutes) * 60),
             quota_pools: latest_quota(&tx, member.id, reveal)?,
             members: member_summaries(&tx, member.id, reveal, ts - range.seconds(), ts)?,
         };
@@ -359,4 +364,38 @@ fn history(
         result.extend(rows.into_iter().rev());
     }
     Ok(result)
+}
+
+fn downsample(rows: &[protocol::Observation], gap: i64) -> Vec<protocol::Observation> {
+    fn changed(a: Option<f64>, b: Option<f64>) -> bool {
+        match (a, b) {
+            (Some(x), Some(y)) => (x - y).abs() >= 0.05 - 1e-12,
+            _ => a != b,
+        }
+    }
+
+    // history() groups by pool in chronological order.
+    let mut result = Vec::new();
+    for pool in rows.chunk_by(|a, b| a.snapshot.pool_name == b.snapshot.pool_name) {
+        let mut last = &pool[0];
+        result.push(last.clone());
+        for i in 1..pool.len() {
+            let point = &pool[i];
+            let prev = &last.snapshot;
+            let curr = &point.snapshot;
+            // Keep both sides of outages and avoid creating gaps by thinning flat runs.
+            if i + 1 == pool.len()
+                || pool[i + 1].at - last.at > gap
+                || point.at - pool[i - 1].at > gap
+                || prev.reset_5h_at != curr.reset_5h_at
+                || prev.reset_7d_at != curr.reset_7d_at
+                || changed(prev.remaining_5h_pct, curr.remaining_5h_pct)
+                || changed(prev.remaining_7d_pct, curr.remaining_7d_pct)
+            {
+                result.push(point.clone());
+                last = point;
+            }
+        }
+    }
+    result
 }

@@ -121,3 +121,19 @@ test('old responses and empty pilot breakdowns show just the pilot totals', () =
     assert.doesNotMatch(card, /模型/)
   }
 })
+
+test('legacy summary without history renders both quota tracks and reports known exhaustion', () => {
+  const now = Math.floor(Date.now() / 1000)
+  resource.data = {
+    probe_status: { last_seen_at: now, stale_after_minutes: 30 }, members: [],
+    quota_pools: [{ pool_name: 'Gemini', captured_at: now, remaining_5h_pct: 0, reset_5h_at: null,
+      remaining_7d_pct: 75, reset_7d_at: now + 86400 }],
+  }
+  const markup = render(Overview, { range: '30d' })
+  assert.equal(markup.match(/role="progressbar"/g)?.length, 2)
+  assert.equal(markup.match(/隐藏走势图/g)?.length, 1)
+  assert.equal(markup.match(/暂无数据/g)?.length, 2)
+  assert.match(markup, /aria-valuenow="0"/)
+  assert.match(markup, /已耗尽/)
+  assert.match(markup, /匀速应剩余/)
+})
