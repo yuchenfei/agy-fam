@@ -11,11 +11,23 @@ function UsageCost({ totals }: { totals: Usage }) {
   return <><Cost value={totals.est_cost_usd ?? 0} />{totals.partial && '（仅含已计价部分）'}</>
 }
 
-function UsageCells({ totals }: { totals: Usage }) {
+function Share({ value }: { value?: string | null }) {
+  return value ? <span className="usage-share"> ({value})</span> : null
+}
+
+function UsageCells({
+  totals,
+  tokenShare,
+  costShare,
+}: {
+  totals: Usage
+  tokenShare?: string | null
+  costShare?: string | null
+}) {
   return <>
-    <td><Tokens value={total(totals)} /></td>
+    <td><Tokens value={total(totals)} /><Share value={tokenShare} /></td>
     <td>{count(totals.request_count)}</td>
-    <td><UsageCost totals={totals} /></td>
+    <td><UsageCost totals={totals} /><Share value={costShare} /></td>
   </>
 }
 
@@ -23,18 +35,27 @@ export function Overview({ range, expired }: Props) {
   const load = useCallback((signal: AbortSignal) => api.summary(range, signal), [range])
   const { data, error, retry } = useResource(load, expired, 30_000)
   if (!data) return <LoadState error={error} retry={retry} />
-  const all = data.members.reduce((sum, member) => sum + total(member.totals), 0)
+  const allTokens = data.members.reduce((sum, member) => sum + total(member.totals), 0)
+  const allCost = data.members.reduce((sum, member) => sum + (member.totals.est_cost_usd ?? 0), 0)
   return <div className="stack">
     <QuotaCards data={data} />
     <section className="panel" aria-labelledby="member-usage-title">
       <div className="section-heading"><h2 id="member-usage-title">成员用量对比</h2><span className="muted">{data.visibility_mode === 'transparent' ? '实名透明' : '其他成员合计'}</span></div>
       {data.members.length === 0 ? <Empty>该时段暂无成员用量</Empty> :
-        <Table columns={['成员', '总 Token', '调用次数', '等效费用', '缓存命中率', 'Token 占比']}>
-          {data.members.map(({ member_id, member_name, is_self, totals }) => <tr key={member_id ?? 'others'} className={is_self ? 'self' : ''}>
-            <th scope="row">{member_name ?? (is_self ? '自己' : '其他成员')}{is_self && member_name && <span className="self-label">我</span>}</th>
-            <UsageCells totals={totals} />
-            <td>{ratio(totals.cached_tokens, totals.input_tokens + totals.cached_tokens)}</td><td>{ratio(total(totals), all)}</td>
-          </tr>)}
+        <Table columns={['成员', '总 Token', '调用次数', '等效费用', '缓存命中率']}>
+          {data.members.map(({ member_id, member_name, is_self, totals }) => {
+            const memberTokens = total(totals)
+            const memberCost = totals.est_cost_usd ?? (memberTokens || totals.request_count ? null : 0)
+            return <tr key={member_id ?? 'others'} className={is_self ? 'self' : ''}>
+              <th scope="row">{member_name ?? (is_self ? '自己' : '其他成员')}{is_self && member_name && <span className="self-label">我</span>}</th>
+              <UsageCells
+                totals={totals}
+                tokenShare={allTokens > 0 ? ratio(memberTokens, allTokens) : null}
+                costShare={allCost > 0 && memberCost !== null ? ratio(memberCost, allCost) : null}
+              />
+              <td>{ratio(totals.cached_tokens, totals.input_tokens + totals.cached_tokens)}</td>
+            </tr>
+          })}
         </Table>}
     </section>
   </div>

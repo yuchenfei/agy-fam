@@ -70,14 +70,29 @@ const totals = {
   request_count: 3, est_cost_usd: 1.23,
 }
 
-test('overview shows member tokens and estimated cost alongside request count', () => {
+test('overview shows inline token and cost shares without a separate token share column', () => {
+  const peer = {
+    input_tokens: 3400, cached_tokens: 150, output_tokens: 50, thinking_tokens: 0,
+    request_count: 2, est_cost_usd: 3.69,
+  }
+  const unpriced = {
+    input_tokens: 1200, cached_tokens: 0, output_tokens: 0, thinking_tokens: 0,
+    request_count: 1, est_cost_usd: null,
+  }
   resource.data = {
     probe_status: { last_seen_at: null }, quota_pools: [], visibility_mode: 'transparent',
-    members: [{ member_id: 1, member_name: '测试成员', is_self: true, totals }],
+    members: [
+      { member_id: 1, member_name: '测试成员', is_self: true, totals },
+      { member_id: 2, member_name: '成员乙', is_self: false, totals: peer },
+      { member_id: 3, member_name: '成员丙', is_self: false, totals: unpriced },
+    ],
   }
   const markup = render(Overview, { range: '5h' })
   assert.match(markup, /等效费用/)
-  assert.match(markup, /1\.2K<\/span><\/td><td>3<\/td><td><span[^>]*>\$1\.23/)
+  assert.doesNotMatch(markup, /Token 占比/)
+  assert.match(markup, /1\.2K<\/span><span class="usage-share"> \(20%\)<\/span><\/td><td>3<\/td><td><span[^>]*>\$1\.23<\/span><span class="usage-share"> \(25%\)<\/span><\/td>/)
+  assert.match(markup, /3\.6K<\/span><span class="usage-share"> \(60%\)<\/span><\/td><td>2<\/td><td><span[^>]*>\$3\.69<\/span><span class="usage-share"> \(75%\)<\/span><\/td>/)
+  assert.match(markup, /1\.2K<\/span><span class="usage-share"> \(20%\)<\/span><\/td><td>1<\/td><td>未知<\/td>/)
 })
 
 const pilot = { ...totals, input_tokens: 2300, request_count: 6, est_cost_usd: 4.56 }

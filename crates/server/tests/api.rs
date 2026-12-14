@@ -1097,11 +1097,9 @@ async fn quota_selects_latest_snapshot_per_pool_and_uses_configured_heartbeat_th
     assert!(!fresh.probe_status.stale);
     assert_eq!(fresh.probe_status.device_id.as_deref(), Some("probe"));
     assert_eq!(fresh.quota_pools.len(), 2);
-    let gemini = fresh
-        .quota_pools
-        .iter()
-        .find(|p| p.snapshot.pool_name == "Gemini")
-        .unwrap();
+    assert_eq!(fresh.quota_pools[0].snapshot.pool_name, "Gemini");
+    assert_eq!(fresh.quota_pools[1].snapshot.pool_name, "Claude");
+    let gemini = &fresh.quota_pools[0];
     assert_eq!(gemini.captured_at, now);
     assert_eq!(gemini.snapshot.remaining_5h_pct, Some(0.0));
     rusqlite::Connection::open(&server.path)

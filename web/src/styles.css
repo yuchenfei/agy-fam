@@ -105,6 +105,7 @@
 .healthy, .self { background: var(--accent-soft); color: var(--accent); }
 .warning { background: var(--warning-soft); color: var(--warning); }
 .self-label { margin-inline-start: .5rem; color: var(--accent); font-size: .9rem; }
+.usage-share { color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
 .empty { padding-block: .55rem; }
 .table-scroll { overflow: auto; max-width: 100%; }
 table { border-collapse: collapse; width: 100%; font-size: .9rem; }

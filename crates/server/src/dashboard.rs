@@ -115,7 +115,8 @@ fn latest_quota(
          )
          SELECT q.pool_name, q.remaining_5h_pct, q.reset_5h_at, q.remaining_7d_pct, q.reset_7d_at, q.captured_at,
                 CASE WHEN ?2 OR d.member_id = ?1 THEN q.source_device_id END
-         FROM ranked q JOIN devices d ON d.id = q.source_device_id WHERE q.rank = 1 ORDER BY q.pool_name",
+         FROM ranked q JOIN devices d ON d.id = q.source_device_id WHERE q.rank = 1
+         ORDER BY CASE q.pool_name WHEN 'Gemini' THEN 0 WHEN 'Claude & GPT' THEN 1 ELSE 2 END, q.pool_name",
     )?;
     let rows = statement.query_map(params![member_id, reveal], |row| {
         Ok(QuotaPoolView {
