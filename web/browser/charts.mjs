@@ -76,6 +76,37 @@ async function seed() {
       }
   }
 }
+async function checkCapacity(width, username) {
+  const ctx = await browser.newContext({ baseURL, viewport: { width, height: 900 } })
+  await post(ctx, 'auth/login', { username, password })
+  const page = await ctx.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/')
+  const cards = page.locator('.quota-card')
+  const first = cards.first()
+  const toggle = first.locator('.qcap-bar button')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.match(await first.locator('.qcap-bar').innerText(), /7d ~\$.*30d ~\$/)
+  assert.equal(await page.locator('.qcap-table-wrap').count(), 0)
+  const sibling = cards.nth(1)
+  const before = await sibling.boundingBox()
+  await toggle.click()
+  assert.equal(await toggle.innerText(), '收起')
+  assert.match(await first.locator('table').innerText(), /NNLS[\s\S]*(claude|gpt)/)
+  assert.equal((await first.innerText()).includes('未解释残差'), username === 'alpha')
+  assert.equal(await sibling.locator('.qcap-bar button').getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  if (width === 1360) {
+    assert.deepEqual(await sibling.boundingBox(), before)
+    await first.locator('.quota-spark').first().click()
+    assert.deepEqual(await sibling.boundingBox(), before)
+  }
+  await page.screenshot({ path: out + '/' + width + '-capacity-' + username + '.png', fullPage: true })
+  await toggle.click()
+  assert.equal(await first.locator('table').count(), 0)
+  await ctx.close()
+}
+
 async function check(width, mode, username, empty = false) {
   await visibility(mode)
   const mobile = width === 390
@@ -494,6 +525,8 @@ try {
   for (const width of [1366, 390])
     for (const mode of ['transparent', 'anonymous_others']) await check(width, mode, 'alpha', true)
   await seed()
+  for (const width of [1360, 390])
+    for (const username of ['alpha', 'beta']) await checkCapacity(width, username)
   for (const width of [1366, 390])
     for (const mode of ['transparent', 'anonymous_others'])
       await check(width, mode, mode === 'transparent' ? 'alpha' : 'beta')

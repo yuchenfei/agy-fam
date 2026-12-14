@@ -1770,3 +1770,64 @@ async fn trend_includes_both_endpoints_and_groups_gemini_aliases_across_buckets(
     );
     assert_eq!(data.totals.request_count, 127);
 }
+
+#[tokio::test]
+async fn capacity_residual_is_admin_only_in_both_visibility_modes() {
+    let server = TestServer::new();
+    let login = server.login(WEB).await;
+    let admin = login.cookie();
+    let member = server.create_member(admin, "Sample").await;
+    let viewer = server.login(&member.web_token).await;
+    let now = chrono::Utc::now().timestamp();
+    let mut data = usage("capacity-probe", 10);
+    data["buckets"][0]["bucket_start"] = json!(now - 7200);
+    data["buckets"][0]["est_cost_usd"] = json!(7.0);
+    let mut excluded = data["buckets"][0].clone();
+    excluded["source"] = json!("hermes-pilot");
+    data["buckets"].as_array_mut().unwrap().push(excluded);
+    ingest(&server, "usage", INGEST, data.clone())
+        .await
+        .expect_status(StatusCode::OK);
+    for (at, left) in [(now - 7500, 95.0), (now - 600, 80.0), (now - 600, 85.0)] {
+        ingest(
+            &server,
+            "quota",
+            INGEST,
+            json!({
+                "protocol_version":PROTOCOL_VERSION, "device":data["device"], "captured_at":at,
+                "pools":[{"pool_name":"Gemini","remaining_7d_pct":left}]
+            }),
+        )
+        .await
+        .expect_status(StatusCode::OK);
+    }
+    for mode in ["transparent", "anonymous_others"] {
+        settings(&server, admin, json!({"visibility_mode":mode})).await;
+        let mut public = None;
+        for (cookie, is_admin) in [(admin, true), (viewer.cookie(), false)] {
+            let response = server
+                .request(
+                    "GET",
+                    "/api/v1/dashboard/summary",
+                    Some((header::COOKIE, cookie)),
+                    None,
+                )
+                .await
+                .ok_json::<Value>(StatusCode::OK);
+            let mut estimate = response["quota_pools"][0]["capacity_estimate"].clone();
+            assert_eq!(estimate["mixed_weekly_usd"], 70.0);
+            if is_admin {
+                assert!(estimate
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("residual")
+                    .unwrap()
+                    .is_object());
+                public = Some(estimate);
+            } else {
+                assert!(estimate.get("residual").is_none());
+                assert_eq!(Some(estimate), public);
+            }
+        }
+    }
+}

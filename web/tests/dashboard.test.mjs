@@ -137,3 +137,30 @@ test('legacy summary without history renders both quota tracks and reports known
   assert.match(markup, /已耗尽/)
   assert.match(markup, /匀速应剩余/)
 })
+
+test('capacity starts collapsed and totals only pools with sufficient samples', () => {
+  const pool = {
+    captured_at: 300, remaining_5h_pct: null, reset_5h_at: null, remaining_7d_pct: 75, reset_7d_at: null,
+  }
+  const estimate = {
+    sufficient: true, mixed_weekly_usd: 70, mixed_monthly_usd: 300,
+    models: [{ model: 'hidden-model' }], residual: { suspect_untracked: true },
+  }
+  const cold = { ...estimate, sufficient: false, mixed_weekly_usd: null, mixed_monthly_usd: null }
+  function overview(...estimates) {
+    resource.data = {
+      probe_status: { last_seen_at: null, stale_after_minutes: 30 }, members: [],
+      quota_pools: estimates.map((capacity_estimate, i) => ({
+        ...pool, pool_name: ['Gemini', 'Claude & GPT'][i], capacity_estimate,
+      })),
+    }
+    return render(Overview, { range: '5h' })
+  }
+  const markup = overview(estimate, cold)
+  assert.match(markup, /全池混合估算 7d ~\$70 · 30d ~\$300.*隐藏走势图/)
+  assert.match(markup, /等效容量推算.*7d ~\$70 · 30d ~\$300.*aria-expanded="false">展开/)
+  assert.match(markup, /样本积累中/)
+  assert.doesNotMatch(markup, /未解释残差|hidden-model|NNLS/)
+  assert.match(overview(estimate, estimate), /全池混合估算 7d ~\$140 · 30d ~\$600/)
+  assert.doesNotMatch(overview(cold), /全池混合估算/)
+})

@@ -6,8 +6,8 @@ use axum::{
 use protocol::{
     DashboardMeResponse, DashboardSummaryResponse, DashboardTrend, DeviceBreakdown,
     InstallGuideResponse, MemberUsageSummary, ModelBreakdown, PoolUsage, ProbeStatus,
-    QuotaPoolSnapshot, QuotaPoolView, RangeQuery, SourceBreakdown, TimeRange, TimeSeriesPoint,
-    UsageTotals, VisibilityMode,
+    QuotaPoolSnapshot, QuotaPoolView, RangeQuery, Role, SourceBreakdown, TimeRange,
+    TimeSeriesPoint, UsageTotals, VisibilityMode,
 };
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row};
 
@@ -60,7 +60,7 @@ fn register_pricing(conn: &Connection, catalog: PricingCatalog) -> rusqlite::Res
 }
 
 // Older collectors reported OAuth usage under `hermes`.
-const FAMILY_SOURCE: &str = "u.source NOT IN ('hermes-pilot', 'hermes')";
+pub(crate) const FAMILY_SOURCE: &str = "u.source NOT IN ('hermes-pilot', 'hermes')";
 
 fn totals(row: &Row<'_>, offset: usize) -> rusqlite::Result<UsageTotals> {
     Ok(UsageTotals {
@@ -128,6 +128,7 @@ fn latest_quota(
             },
             captured_at: row.get(5)?,
             source_device_id: row.get(6)?,
+            capacity_estimate: None,
         })
     })?;
     rows.collect()
@@ -176,12 +177,14 @@ pub(crate) async fn summary(
         let mut observations = history(&tx, start, ts)?;
         // The trends query also returns a baseline before the requested range.
         observations.retain(|point| point.at >= start);
+        let mut quota_pools = latest_quota(&tx, member.id, reveal)?;
+        crate::capacity::populate(&tx, &mut quota_pools, ts, member.role == Role::Admin)?;
         let response = DashboardSummaryResponse {
             range,
             visibility_mode: config.visibility_mode,
             probe_status: probe_status(&tx, member.id, reveal, ts, config.probe_stale_minutes)?,
             quota_history: downsample(&observations, i64::from(config.probe_stale_minutes) * 60),
-            quota_pools: latest_quota(&tx, member.id, reveal)?,
+            quota_pools,
             members: member_summaries(&tx, member.id, reveal, ts - range.seconds(), ts)?,
         };
         tx.commit()?;

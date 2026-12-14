@@ -1,6 +1,7 @@
 mod account;
 mod admin;
 mod auth;
+mod capacity;
 mod dashboard;
 mod db;
 mod distribution;

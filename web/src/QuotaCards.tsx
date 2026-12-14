@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Summary, Trend } from './api'
+import type { CapacityResidual, PoolCapacityEstimate, Summary, Trend } from './api'
 import { age, dateTime, Empty, useClock } from './ui'
 import { buildSparklineSeries, hoverSample, computePace, computeQuotaEta, windows, type WindowKey } from './quotaCard'
 
@@ -48,6 +48,7 @@ export function QuotaCards({ data }: { data: Summary }) {
   return <section aria-labelledby="quota-title">
     <div className="section-heading quota-heading">
       <h2 id="quota-title">共享池限额</h2><Probe probe={data.probe_status} now={now} />
+      <CombinedCapacity pools={data.quota_pools} />
       <button aria-pressed={visible} onClick={toggle}>{visible ? '隐藏' : '显示'}走势图</button>
     </div>
     {data.quota_pools.length === 0 ? <div className="panel"><Empty>等待探针上报共享池限额</Empty></div> :
@@ -57,8 +58,79 @@ export function QuotaCards({ data }: { data: Summary }) {
         {(['5h', '7d'] as const).map(k => <QuotaWindow key={k} windowKey={k} pool={pool.pool_name}
           left={pool[`remaining_${k}_pct`]} reset={pool[`reset_${k}_at`]} now={now}
           gap={data.probe_status.stale_after_minutes * 60} history={visible ? data.quota_history ?? [] : undefined} />)}
+      <CapacityFooter estimate={pool.capacity_estimate} />
       </article>)}</div>}
   </section>
+}
+
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+const lowerBound = '仅统计有足够样本的共享池。漏采或缺价会使估算偏低，可视为下限。30 天容量按 7 天容量 × 30/7 折算。'
+
+function mixed(estimate?: PoolCapacityEstimate) {
+  if (!estimate?.sufficient || estimate.mixed_weekly_usd == null || estimate.mixed_monthly_usd == null) return null
+  return { week: estimate.mixed_weekly_usd, month: estimate.mixed_monthly_usd }
+}
+
+function summaryText({ week, month }: { week: number; month: number }) {
+  return `7d ~${dollars.format(week)} · 30d ~${dollars.format(month)}`
+}
+
+function CombinedCapacity({ pools }: { pools: Summary['quota_pools'] }) {
+  const estimates = pools.map(pool => mixed(pool.capacity_estimate)).filter(value => value !== null)
+  if (!estimates.length) return null
+  const total = estimates.reduce((a, b) => ({ week: a.week + b.week, month: a.month + b.month }))
+  return <span className="qcap-total healthy" title={lowerBound}>全池混合估算 {summaryText(total)}</span>
+}
+
+function CapacityFooter({ estimate }: { estimate?: PoolCapacityEstimate }) {
+  const [expanded, setExpanded] = useState(false)
+  const values = mixed(estimate)
+  return <footer className="qcap">
+    <div className="qcap-bar">
+      <b>等效容量推算</b>
+      <span title={lowerBound}>{values ? summaryText(values) : '样本积累中'}</span>
+      <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '展开'}</button>
+    </div>
+    {expanded && <>
+      <div className="qcap-mixed">
+        <div>7 天混合容量<strong>{values ? dollars.format(values.week) : '—'}</strong></div>
+        <div>30 天混合容量<strong>{values ? dollars.format(values.month) : '—'}</strong></div>
+      </div>
+      <small>
+        {estimate && <>近 30 天 · {estimate.episode_count} 个已结算区间 · 7 天额度净降 {estimate.settled_drop_7d_pct.toFixed(2)}%
+          {' · 已计价 $'}{estimate.reported_usd.toFixed(2)}
+          {estimate.settled_until > 0 && ' · 截至 ' + stamp(estimate.settled_until, '7d')}
+          {estimate.has_unpriced && ' · 部分用量缺价，估算为下限'}</>}
+        {!values && ' 需累计净降至少 3% 且已计价用量达 $1。'}
+      </small>
+      {estimate && estimate.models.length > 0 && <div className="qcap-table-wrap table-scroll">
+        <table>
+          <caption>按模型推算 · 非负最小二乘法（NNLS）</caption>
+          <thead><tr><th>模型</th><th>样本</th><th>占比</th><th>7 天</th><th>30 天</th></tr></thead>
+          <tbody>{estimate.models.map(m => <tr key={m.model}>
+            <th scope="row">{m.model}</th><td>${m.sample_usd.toFixed(2)}</td><td>{m.share_pct.toFixed(1)}%</td>
+            {m.weekly_usd == null || m.monthly_usd == null ? <td colSpan={2} className="muted">样本不足</td> :
+              <><td title={m.pct_per_usd == null ? undefined : `每美元消耗 ${m.pct_per_usd.toFixed(4)}%`}>{dollars.format(m.weekly_usd)}</td>
+                <td>{dollars.format(m.monthly_usd)}</td></>}
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {estimate?.residual && <ResidualPanel residual={estimate.residual} />}
+    </>}
+  </footer>
+}
+
+function ResidualPanel({ residual }: { residual: CapacityResidual }) {
+  return <div className="qcap-residual">
+    <div className="quota-row">
+      <b>未解释残差 · 漏采核对</b><small>仅管理员</small>
+      <span className={residual.suspect_untracked ? 'warning' : 'healthy'}>{residual.suspect_untracked ? '疑似漏采' : '基本吻合'}</span>
+    </div>
+    <div className="quota-row">
+      <span>净残差 {residual.net_pct.toFixed(2)}% · 占降幅 {residual.share_pct.toFixed(1)}%</span>
+      <span>空闲区间未解释降幅 {residual.idle_drop_pct.toFixed(2)}%</span>
+    </div>
+  </div>
 }
 
 type WindowProps = {

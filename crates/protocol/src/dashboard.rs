@@ -54,6 +54,60 @@ pub struct QuotaPoolView {
     pub snapshot: QuotaPoolSnapshot,
     pub captured_at: i64,
     pub source_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_estimate: Option<PoolCapacityEstimate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCapacityEstimate {
+    pub model: String,
+    pub sample_usd: f64,
+    pub share_pct: f64,
+    /// `None` when the model has insufficient independent variance / sample (< $2 or beta <= 0).
+    pub weekly_usd: Option<f64>,
+    pub monthly_usd: Option<f64>,
+    /// Fitted 7d percentage drop per $1 (when `weekly_usd.is_some()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pct_per_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapacityResidual {
+    /// Actual settled net 7d drop minus NNLS predicted drop (percentage points).
+    pub net_pct: f64,
+    /// `net_pct / settled_drop_7d_pct * 100.0`.
+    pub share_pct: f64,
+    /// Sum of 7d drops in settled episodes with zero reported pool USD.
+    pub idle_drop_pct: f64,
+    /// True when `share_pct > 5.0 || idle_drop_pct >= 1.0`.
+    pub suspect_untracked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PoolCapacityEstimate {
+    /// Settled net 7d percentage drop across included 7d cycles.
+    pub settled_drop_7d_pct: f64,
+    /// Total priced family usage USD aligned to the settled window(s).
+    pub reported_usd: f64,
+    /// Number of settled episodes used for NNLS regression.
+    pub episode_count: u32,
+    /// True when `settled_drop_7d_pct >= 3.0 && reported_usd >= 1.0`.
+    pub sufficient: bool,
+    /// Mixed weekly equivalent USD (`reported_usd / settled_drop_7d_pct * 100.0`), `None` if `!sufficient`.
+    pub mixed_weekly_usd: Option<f64>,
+    /// `mixed_weekly_usd * 30.0 / 7.0`, `None` if `!sufficient`.
+    pub mixed_monthly_usd: Option<f64>,
+    /// True when any non-empty bucket in the settled window had no price (`est_cost_usd IS NULL`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unpriced: bool,
+    /// Settled cutoff timestamp (Unix seconds).
+    pub settled_until: i64,
+    /// Per-model NNLS estimates sorted by `sample_usd` descending.
+    #[serde(default)]
+    pub models: Vec<ModelCapacityEstimate>,
+    /// Populated ONLY when viewer is `Role::Admin`; `None` for non-admin members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual: Option<CapacityResidual>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

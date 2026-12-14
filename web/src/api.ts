@@ -15,12 +15,39 @@ export type Usage = {
   partial?: boolean
   est_cost_usd: number | null
 }
+export type ModelCapacityEstimate = {
+  model: string
+  sample_usd: number
+  share_pct: number
+  weekly_usd: number | null
+  monthly_usd: number | null
+  pct_per_usd?: number
+}
+export type CapacityResidual = {
+  net_pct: number
+  share_pct: number
+  idle_drop_pct: number
+  suspect_untracked: boolean
+}
+export type PoolCapacityEstimate = {
+  settled_drop_7d_pct: number
+  reported_usd: number
+  episode_count: number
+  sufficient: boolean
+  mixed_weekly_usd: number | null
+  mixed_monthly_usd: number | null
+  has_unpriced?: boolean
+  settled_until: number
+  models: ModelCapacityEstimate[]
+  residual?: CapacityResidual
+}
 export type Summary = {
   range: Range
   visibility_mode: Visibility
   probe_status: { stale: boolean; device_id: string | null; last_seen_at: number | null; stale_after_minutes: number }
   quota_history?: Trend['history']
   quota_pools: {
+    capacity_estimate?: PoolCapacityEstimate
     pool_name: string
     captured_at: number
     source_device_id: string | null
@@ -49,7 +76,7 @@ export type Trend = {
     model: string | null
     amount: Amount
   }[]
-  history: (Omit<Summary['quota_pools'][number], 'captured_at' | 'source_device_id'> & { at: number })[]
+  history: (Omit<Summary['quota_pools'][number], 'captured_at' | 'source_device_id' | 'capacity_estimate'> & { at: number })[]
   unassigned: Amount
 }
 export type Details = {

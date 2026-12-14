@@ -96,7 +96,18 @@ fn dashboard_summary_round_trips_quota_probe_and_anonymous_members() {
             {"member_id": null, "member_name": null, "is_self": false, "totals": totals_wire()}
         ]
     });
-    round_trip::<DashboardSummaryResponse>(wire.clone());
+    let old = round_trip::<DashboardSummaryResponse>(wire.clone());
+    assert!(old.quota_pools[0].capacity_estimate.is_none());
+    let mut current = wire.clone();
+    current["quota_pools"][0]["capacity_estimate"] = json!({
+        "settled_drop_7d_pct": 10.0, "reported_usd": 7.0, "episode_count": 2,
+        "sufficient": true, "mixed_weekly_usd": 70.0, "mixed_monthly_usd": 300.0,
+        "settled_until": 301, "has_unpriced": true,
+        "models": [{"model":"gemini", "sample_usd":7.0, "share_pct":100.0,
+            "weekly_usd":70.0, "monthly_usd":300.0, "pct_per_usd":1.42857}],
+        "residual":{"net_pct":0.0,"share_pct":0.0,"idle_drop_pct":0.0,"suspect_untracked":false}
+    });
+    round_trip::<DashboardSummaryResponse>(current);
     wire.as_object_mut().unwrap().remove("quota_history");
     let legacy: DashboardSummaryResponse = serde_json::from_value(wire).unwrap();
     assert!(legacy.quota_history.is_empty());
