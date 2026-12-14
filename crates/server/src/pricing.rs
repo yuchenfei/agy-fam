@@ -49,8 +49,8 @@ pub(crate) fn canonical_model(model: &str) -> &str {
     match model.strip_prefix("MODEL_PLACEHOLDER_M") {
         Some("400" | "401" | "402") => "claude-opus-5-5",
         Some("403" | "404" | "405") => "claude-sonnet-5-5",
-        Some("525" | "526" | "527") => "gemini-4-hydrogen",
-        Some("532" | "533" | "535") => "gemini-4-neon",
+        Some("525" | "526" | "527" | "528" | "529" | "530" | "531") => "gemini-4-hydrogen",
+        Some("532" | "533" | "534" | "535" | "536") => "gemini-4-neon",
         _ => model,
     }
 }
@@ -160,10 +160,13 @@ mod tests {
     fn resolves_historical_models_and_falls_back_through_variants() {
         let catalog = PricingCatalog::default();
         for (ids, expected) in [
-            ([400, 401, 402], "claude-opus-5-5"),
-            ([403, 404, 405], "claude-sonnet-5-5"),
-            ([525, 526, 527], "gemini-4-hydrogen"),
-            ([532, 533, 535], "gemini-4-neon"),
+            ([400, 401, 402].as_slice(), "claude-opus-5-5"),
+            ([403, 404, 405].as_slice(), "claude-sonnet-5-5"),
+            (
+                [525, 526, 527, 528, 529, 530, 531].as_slice(),
+                "gemini-4-hydrogen",
+            ),
+            ([532, 533, 534, 535, 536].as_slice(), "gemini-4-neon"),
         ] {
             for id in ids {
                 let model = format!("MODEL_PLACEHOLDER_M{id}");
@@ -191,7 +194,7 @@ mod tests {
                 Some(18.3)
             );
         }
-        assert_eq!(catalog.estimate("MODEL_PLACEHOLDER_M534", 1, 2, 3), None);
+        assert_eq!(catalog.estimate("MODEL_PLACEHOLDER_M999", 1, 2, 3), None);
         assert_eq!(catalog.estimate("gemini-4-neon-unknown", 1, 2, 3), None);
     }
 
