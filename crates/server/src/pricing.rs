@@ -49,6 +49,8 @@ pub(crate) fn canonical_model(model: &str) -> &str {
     match model.strip_prefix("MODEL_PLACEHOLDER_M") {
         Some("400" | "401" | "402") => "claude-opus-5-5",
         Some("403" | "404" | "405") => "claude-sonnet-5-5",
+        Some("416" | "417" | "418" | "419" | "421") => "gemini-4-argon",
+        Some("427" | "437" | "438") => "gemini-4-carbon",
         Some("525" | "526" | "527" | "528" | "529" | "530" | "531") => "gemini-4-hydrogen",
         Some("532" | "533" | "534" | "535" | "536") => "gemini-4-neon",
         _ => model,
@@ -162,6 +164,8 @@ mod tests {
         for (ids, expected) in [
             ([400, 401, 402].as_slice(), "claude-opus-5-5"),
             ([403, 404, 405].as_slice(), "claude-sonnet-5-5"),
+            ([416, 417, 418, 419, 421].as_slice(), "gemini-4-argon"),
+            ([427, 437, 438].as_slice(), "gemini-4-carbon"),
             (
                 [525, 526, 527, 528, 529, 530, 531].as_slice(),
                 "gemini-4-hydrogen",
