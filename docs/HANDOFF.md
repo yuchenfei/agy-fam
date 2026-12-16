@@ -2,7 +2,7 @@
 
 ## Production State
 
-- **Server / Web**: `v0.5.6` deployed on Unraid (`ghcr.io/yuchenfei/agy-fam:v0.5.6`) behind Caddy HTTPS (`https://agy-fam.example.com`).
+- **Server / Web**: `v0.5.7` deployed on Unraid (`ghcr.io/yuchenfei/agy-fam:v0.5.7`) behind Caddy HTTPS (`https://agy-fam.example.com`).
 - **Agent (`agy-agent`)**: `v0.5.0` (5-platform binaries + `VERSION` served from `/data/binaries/`).
 - **Decoupled releases**:
   - `v*` tags build and push Docker image only (no agent rebuild or auto-update).
