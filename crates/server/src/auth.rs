@@ -10,7 +10,7 @@ use argon2::{
 };
 use axum::{
     extract::{ConnectInfo, State},
-    http::{header, HeaderMap},
+    http::header,
     response::{IntoResponse, Response},
     Extension, Json,
 };
@@ -20,8 +20,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
     body,
-    db::{identity, member_name, now, random_token, token_hash, Database, Session},
-    session_cookie, App, Body, Error, SESSION_SECONDS,
+    db::{identity, member_name, now, random_token, token_hash, Database},
+    App, Body, Error, SESSION_SECONDS,
 };
 
 const INVALID_LOGIN: Error = Error::Credentials("invalid username or password");
@@ -113,7 +113,7 @@ async fn authenticate(
         LoginCredentials::Token(token) => {
             app.run(move |db| {
                 let member = db.verify_web_token(&token)?;
-                Ok(new_session(db, member))
+                new_session(db, member)
             })
             .await
         }
@@ -160,32 +160,34 @@ async fn password_login(
             )
             .optional()?
             .ok_or(INVALID_LOGIN)?;
-        Ok(new_session(db, member))
+        new_session(db, member)
     })
     .await
 }
 
-fn new_session(db: &mut Database, member: MemberIdentity) -> (MemberIdentity, String) {
+fn new_session(
+    db: &mut Database,
+    member: MemberIdentity,
+) -> Result<(MemberIdentity, String), Error> {
     let token = random_token();
     let now = now();
-    db.sessions.retain(|_, session| session.expires_at > now);
-    db.sessions.insert(
-        token_hash(&token),
-        Session {
-            member_id: member.id,
-            expires_at: now + SESSION_SECONDS,
-        },
-    );
-    (member, token)
+    let tx = db.conn.transaction()?;
+    tx.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
+    tx.execute(
+        "INSERT INTO sessions (token_hash, member_id, expires_at) VALUES (?1, ?2, ?3)",
+        params![token_hash(&token), member.id, now + SESSION_SECONDS],
+    )?;
+    tx.commit()?;
+    Ok((member, token))
 }
 
 pub(crate) async fn setup(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     request: Body<SetupCredentialsRequest>,
 ) -> Result<Json<MemberIdentity>, Error> {
     let (username, password, name, google_email) = app
-        .web(&headers, false, move |_, member| {
+        .web(&session, false, move |_, member| {
             if !member.needs_credential_setup {
                 return Err(Error::AlreadySetup);
             }
@@ -202,17 +204,17 @@ pub(crate) async fn setup(
         })
         .await?;
     let hash = password_work(&app, move || hash_password(&password)).await?;
-    let session = session_cookie(&headers)
-        .map(token_hash)
-        .ok_or(Error::Unauthorized)?;
-    app.web(&headers, false, move |db, member| {
-        let configured = update_identity(&db.conn,
+    let keep_hash = session.hash.clone();
+    app.web(&session, false, move |db, member| {
+        let tx = db.conn.transaction()?;
+        let configured = update_identity(&tx,
             "UPDATE members SET username = ?2, name = COALESCE(?3, name), password_hash = ?4, web_token_hash = ?5, google_email = ?6
              WHERE id = ?1 AND enabled = 1 AND password_hash IS NULL
              RETURNING id, name, role, username, password_hash IS NULL, google_email",
             params![member.id, username, name, hash, token_hash(&random_token()), google_email],
         )?.ok_or(Error::AlreadySetup)?;
-        db.revoke_sessions(member.id, Some(&session));
+        crate::db::revoke_sessions(&tx, member.id, Some(&keep_hash))?;
+        tx.commit()?;
         Ok(Json(configured))
     }).await
 }

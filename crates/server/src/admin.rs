@@ -1,8 +1,8 @@
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use protocol::{
     AdminDeviceView, AdminMemberView, CreateMemberRequest, CreateMemberResponse,
@@ -21,9 +21,9 @@ use crate::{
 
 pub(crate) async fn members(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
 ) -> Result<Json<Vec<AdminMemberView>>, Error> {
-    app.web(&headers, true, |db, _| {
+    app.web(&session, true, |db, _| {
         let mut statement = db
             .conn
             .prepare("SELECT id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email FROM members ORDER BY id")?;
@@ -37,10 +37,10 @@ pub(crate) async fn members(
 
 pub(crate) async fn create_member(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     request: Body<CreateMemberRequest>,
 ) -> Result<impl IntoResponse, Error> {
-    app.web(&headers, true, |db, _| {
+    app.web(&session, true, |db, _| {
         let request = body(request)?;
         let web_token = random_token();
         let ingest_token = random_token();
@@ -71,19 +71,20 @@ pub(crate) struct MemberOptions {
 
 pub(crate) async fn update_member(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     Path(id): Path<i64>,
     options: Result<Query<MemberOptions>, QueryRejection>,
     request: Body<UpdateMemberRequest>,
 ) -> Result<Response, Error> {
-    app.web(&headers, true, move |db, _| {
+    app.web(&session, true, move |db, _| {
         let Query(options) = options.map_err(|err| Error::BadRequest(err.body_text()))?;
         let request = body(request)?;
         let name = request.name.as_deref().map(member_name).transpose()?;
         let tokens = options.rotate_tokens.then(|| (random_token(), random_token()));
         let web_hash = tokens.as_ref().map(|(web, _)| token_hash(web));
         let ingest_hash = tokens.as_ref().map(|(_, ingest)| token_hash(ingest));
-        let member = db.conn.query_row(
+        let tx = db.conn.transaction()?;
+        let member = tx.query_row(
             "UPDATE members SET name = COALESCE(?2, name), role = COALESCE(?3, role), enabled = COALESCE(?4, enabled),
                 web_token_hash = COALESCE(?5, web_token_hash), ingest_token_hash = COALESCE(?6, ingest_token_hash)
              WHERE id = ?1 RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email",
@@ -91,8 +92,9 @@ pub(crate) async fn update_member(
             member_view,
         ).optional()?.ok_or(Error::NotFound)?;
         if !member.enabled || tokens.is_some() {
-            db.sessions.retain(|_, session| session.member_id != id);
+            crate::db::revoke_sessions(&tx, id, None)?;
         }
+        tx.commit()?;
         Ok(match tokens {
             Some((web_token, ingest_token)) => Json(CreateMemberResponse { member, web_token, ingest_token }).into_response(),
             None => Json(UpdateMemberResponse { member }).into_response(),
@@ -102,14 +104,13 @@ pub(crate) async fn update_member(
 
 pub(crate) async fn reset_login(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     Path(id): Path<i64>,
 ) -> Result<Json<ResetLoginResponse>, Error> {
-    app.web(&headers, true, move |db, _| {
+    app.web(&session, true, move |db, _| {
         let web_token = random_token();
-        let member = db
-            .conn
-            .query_row(
+        let tx = db.conn.transaction()?;
+        let member = tx.query_row(
                 "UPDATE members SET password_hash = NULL, web_token_hash = ?2 WHERE id = ?1
              RETURNING id, name, role, enabled, created_at, username, password_hash IS NOT NULL, google_email",
                 params![id, token_hash(&web_token)],
@@ -117,7 +118,8 @@ pub(crate) async fn reset_login(
             )
             .optional()?
             .ok_or(Error::NotFound)?;
-        db.revoke_sessions(id, None);
+        crate::db::revoke_sessions(&tx, id, None)?;
+        tx.commit()?;
         Ok(Json(ResetLoginResponse { member, web_token }))
     })
     .await
@@ -125,10 +127,10 @@ pub(crate) async fn reset_login(
 
 pub(crate) async fn rotate_ingest_token(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     Path(id): Path<i64>,
 ) -> Result<Json<RotateIngestTokenResponse>, Error> {
-    app.web(&headers, true, move |db, _| {
+    app.web(&session, true, move |db, _| {
         Ok(Json(RotateIngestTokenResponse {
             ingest_token: db.rotate_ingest_token(id)?,
         }))
@@ -138,26 +140,26 @@ pub(crate) async fn rotate_ingest_token(
 
 pub(crate) async fn devices(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
 ) -> Result<Json<Vec<AdminDeviceView>>, Error> {
-    app.web(&headers, true, |db, _| Ok(Json(db.devices(None)?)))
+    app.web(&session, true, |db, _| Ok(Json(db.devices(None)?)))
         .await
 }
 
 pub(crate) async fn get_settings(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
 ) -> Result<Json<SettingsView>, Error> {
-    app.web(&headers, true, |db, _| Ok(Json(settings(&db.conn)?)))
+    app.web(&session, true, |db, _| Ok(Json(settings(&db.conn)?)))
         .await
 }
 
 pub(crate) async fn update_settings(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     request: Body<UpdateSettingsRequest>,
 ) -> Result<Json<SettingsView>, Error> {
-    app.web(&headers, true, |db, _| {
+    app.web(&session, true, |db, _| {
         let request = body(request)?;
         let tx = db
             .conn

@@ -462,8 +462,18 @@ impl TestServer {
         let path = dir.path().join("test.db");
         let binaries_dir = dir.path().join("binaries");
         std::fs::create_dir_all(&binaries_dir).unwrap();
+        let app = Self::open_app(&path, &binaries_dir);
+        Self {
+            _dir: dir,
+            path,
+            app,
+            binaries_dir,
+        }
+    }
+
+    fn open_app(path: &std::path::Path, binaries_dir: &std::path::Path) -> Router {
         let (db, _) = Database::open(
-            &path,
+            path,
             BootstrapAdmin {
                 name: "Test Admin".into(),
                 web_token: Some(WEB.into()),
@@ -471,12 +481,7 @@ impl TestServer {
             },
         )
         .unwrap();
-        Self {
-            _dir: dir,
-            path,
-            app: router_with_binaries_dir(db, "https://family.example", binaries_dir.clone()),
-            binaries_dir,
-        }
+        router_with_binaries_dir(db, "https://family.example", binaries_dir.to_owned())
     }
 
     async fn request(
@@ -589,7 +594,13 @@ impl Reply {
     fn cookie(&self) -> &str {
         self.expect_status(StatusCode::OK);
         let cookie = self.headers[header::SET_COOKIE].to_str().unwrap();
-        for flag in ["HttpOnly", "SameSite=Lax", "Path=/", "Secure"] {
+        for flag in [
+            "HttpOnly",
+            "SameSite=Lax",
+            "Path=/",
+            "Secure",
+            "Max-Age=2592000",
+        ] {
             assert!(cookie.split(';').any(|part| part.trim() == flag));
         }
         cookie.split(';').next().unwrap()
@@ -605,6 +616,19 @@ async fn public_health_check_reports_build_metadata() {
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(body["repository"], env!("CARGO_PKG_REPOSITORY"));
     assert!(body.get("agent_version").is_none());
+    use sha2::{Digest, Sha256};
+    let index = server.request("GET", "/", None, None).await;
+    let digest = hex::encode(Sha256::digest(&index.body));
+    let build = format!("{}-{}", env!("CARGO_PKG_VERSION"), &digest[..12]);
+    assert_eq!(body["build_id"], build);
+    for response in [
+        server.login(WEB).await,
+        server.request("GET", "/api/v1/auth/me", None, None).await,
+        server.request("GET", "/api/v1/missing", None, None).await,
+    ] {
+        assert_eq!(response.headers["x-app-build"], build);
+        assert_eq!(response.headers["x-app-version"], env!("CARGO_PKG_VERSION"));
+    }
 
     std::fs::write(server.binaries_dir.join("VERSION"), "v0.5.0\n").unwrap();
     let body = server
@@ -612,6 +636,67 @@ async fn public_health_check_reports_build_metadata() {
         .await
         .ok_json::<Value>(StatusCode::OK);
     assert_eq!(body["agent_version"], "0.5.0");
+}
+
+#[tokio::test]
+async fn sessions_survive_restart_and_renew_only_in_the_final_fifteen_days() {
+    const DAY: i64 = 86400;
+    let mut server = TestServer::new();
+    let login = server.login(WEB).await;
+    let cookie = login.cookie();
+    drop(server.app);
+    server.app = TestServer::open_app(&server.path, &server.binaries_dir);
+    let conn = rusqlite::Connection::open(&server.path).unwrap();
+    let expiry = || {
+        conn.query_row("SELECT expires_at FROM sessions", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let set_expiry = |value: i64| {
+        assert_eq!(
+            conn.execute("UPDATE sessions SET expires_at = ?1", [value])
+                .unwrap(),
+            1
+        )
+    };
+    let now = || chrono::Utc::now().timestamp();
+    let original = expiry();
+    let me = server.me(cookie).await;
+    me.expect_status(StatusCode::OK);
+    assert!(!me.headers.contains_key(header::SET_COOKIE));
+    assert_eq!(expiry(), original);
+
+    for path in [
+        "/api/v1/dashboard/summary",
+        "/api/v1/dashboard/me",
+        "/api/v1/auth/me",
+        "/api/v1/admin/settings",
+    ] {
+        let before = now();
+        set_expiry(before + 15 * DAY);
+        let renewed = server.web("GET", path, cookie, None).await;
+        assert_eq!(renewed.cookie(), cookie);
+        assert!((before + 30 * DAY..=now() + 30 * DAY).contains(&expiry()));
+        let later = now() + 15 * DAY + 60;
+        set_expiry(later);
+        let unchanged = server.web("GET", path, cookie, None).await;
+        unchanged.expect_status(StatusCode::OK);
+        assert!(!unchanged.headers.contains_key(header::SET_COOKIE));
+        assert_eq!(expiry(), later);
+    }
+
+    set_expiry(now());
+    let expired = server.me(cookie).await;
+    expired.expect_status(StatusCode::UNAUTHORIZED);
+    assert!(!expired.headers.contains_key(header::SET_COOKIE));
+    server.login(WEB).await.expect_status(StatusCode::OK);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -730,6 +815,19 @@ async fn forbidden_and_disabled_members_cannot_use_privileged_routes() {
             Some((header::AUTHORIZATION, &bearer)),
             None,
         )
+        .await
+        .expect_status(StatusCode::UNAUTHORIZED);
+    server
+        .web(
+            "PATCH",
+            &path,
+            admin.cookie(),
+            Some(json!({"enabled":true})),
+        )
+        .await
+        .expect_status(StatusCode::OK);
+    server
+        .me(login.cookie())
         .await
         .expect_status(StatusCode::UNAUTHORIZED);
 }

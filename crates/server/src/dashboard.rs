@@ -1,7 +1,6 @@
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
-    http::HeaderMap,
-    Json,
+    Extension, Json,
 };
 use protocol::{
     DashboardMeResponse, DashboardSummaryResponse, DashboardTrend, DeviceBreakdown,
@@ -163,11 +162,11 @@ fn member_summaries(
 
 pub(crate) async fn summary(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     query: Range,
 ) -> Result<Json<DashboardSummaryResponse>, Error> {
     let catalog = app.pricing.read().await.clone();
-    app.web(&headers, false, move |db, member| {
+    app.web(&session, false, move |db, member| {
         register_pricing(&db.conn, catalog)?;
         let range = read_range(query)?;
         let ts = now();
@@ -196,16 +195,12 @@ pub(crate) async fn summary(
 
 pub(crate) async fn me(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     query: Range,
 ) -> Result<Json<DashboardMeResponse>, Error> {
-    let token = crate::session_cookie(&headers)
-        .ok_or(Error::Unauthorized)?
-        .to_owned();
     let pricing = app.pricing.clone();
-    app.run(move |db| {
+    app.web(&session, false, move |db, member| {
         let tx = db.conn.unchecked_transaction()?;
-        let member = db.verify_session(&token)?;
         register_pricing(&tx, pricing.blocking_read().clone())?;
         let range = read_range(query)?;
         let ts = now();
@@ -248,10 +243,10 @@ pub(crate) async fn me(
 
 pub(crate) async fn install_guide(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
 ) -> Result<Json<InstallGuideResponse>, Error> {
     let url = app.public_url.clone();
-    app.web(&headers, false, move |_, _| {
+    app.web(&session, false, move |_, _| {
         let installer_url = |script, quote: fn(&str) -> String| {
             let url = format!("{url}/{script}");
             if url

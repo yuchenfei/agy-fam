@@ -141,12 +141,41 @@ const errorLabels = new Map([
   ['internal server error', '服务端发生错误，请重试'],
 ])
 
+type Build = { id: string; version: string | null }
+let initialBuild: Build | undefined
+let update: Build | undefined
+const dismissed = new Set<string>()
+const listeners = new Set<() => void>()
+
+function observeBuild(id: string | null, version: string | null) {
+  if (!id) return
+  initialBuild ??= { id, version }
+  if (id === initialBuild.id || id === update?.id || dismissed.has(id)) return
+  update = { id, version: version === initialBuild.version ? null : version }
+  listeners.forEach(notify => notify())
+}
+
+export const updates = {
+  subscribe(notify: () => void) {
+    listeners.add(notify)
+    return () => listeners.delete(notify)
+  },
+  current: () => update,
+  dismiss() {
+    if (!update) return
+    dismissed.add(update.id)
+    update = undefined
+    listeners.forEach(notify => notify())
+  },
+}
+
 async function request<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
     method, signal, credentials: 'same-origin',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
+  observeBuild(response.headers.get('X-App-Build'), response.headers.get('X-App-Version'))
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
     const serverError = typeof detail?.error === 'string' ? detail.error : undefined
@@ -162,12 +191,14 @@ async function request<T>(path: string, method = 'GET', body?: object, signal?: 
   return (response.status === 204 ? undefined : await response.json()) as T
 }
 
-type Health = { status: 'ok'; version: string; repository: string }
+type Health = { status: 'ok'; build_id: string; version: string; repository: string }
 
 async function health(signal: AbortSignal): Promise<Health> {
   const response = await fetch('/healthz', { signal, cache: 'no-store', credentials: 'omit' })
   if (!response.ok) throw new ApiError(response.status, `请求失败（${response.status}）`)
-  return response.json()
+  const result: Health = await response.json()
+  observeBuild(result.build_id, result.version)
+  return result
 }
 
 export const api = {

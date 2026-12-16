@@ -35,6 +35,14 @@ fn startup_migrates_version_one_without_overwriting_existing_data() {
         assert!(generated.web_token.is_none() && generated.ingest_token.is_none());
         drop(db);
         let conn = Connection::open(&path).unwrap();
+        let indexes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_index_list('sessions') WHERE origin = 'c'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 2);
         let row = conn
             .query_row(
                 "SELECT m.name, m.web_token_hash, m.ingest_token_hash, m.username, m.password_hash, m.google_email

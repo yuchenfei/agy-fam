@@ -11,7 +11,10 @@ mod pricing;
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex,
+    },
 };
 
 use axum::{
@@ -33,7 +36,7 @@ pub use error::Error;
 use db::token_hash;
 
 const COOKIE_NAME: &str = "agy_session";
-const SESSION_SECONDS: i64 = 7 * 24 * 60 * 60;
+const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 type Body<T> = Result<Json<T>, JsonRejection>;
 
@@ -70,7 +73,6 @@ pub fn router_with_pricing(
         password_workers: Arc::new(Semaphore::new(2)),
     };
     let api = Router::new()
-        .route("/auth/login", post(auth::login))
         .route("/account/setup", post(auth::setup))
         .route("/account/profile", patch(account::profile))
         .route("/account/password", post(account::change_password))
@@ -79,10 +81,7 @@ pub fn router_with_pricing(
             "/account/rotate-ingest-token",
             post(account::rotate_ingest_token),
         )
-        .route("/auth/logout", post(logout))
         .route("/auth/me", get(auth_me))
-        .route("/ingest/usage", post(ingest::usage))
-        .route("/ingest/quota", post(ingest::quota))
         .route("/dashboard/summary", get(dashboard::summary))
         .route("/dashboard/me", get(dashboard::me))
         .route("/dashboard/install-guide", get(dashboard::install_guide))
@@ -101,6 +100,11 @@ pub fn router_with_pricing(
             "/admin/settings",
             get(admin::get_settings).patch(admin::update_settings),
         )
+        .route_layer(middleware::from_fn_with_state(app.clone(), web_session))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(logout))
+        .route("/ingest/usage", post(ingest::usage))
+        .route("/ingest/quota", post(ingest::quota))
         .layer(middleware::map_response(no_store));
     Router::new()
         .route("/healthz", get(healthz))
@@ -113,7 +117,8 @@ pub fn router_with_pricing(
 async fn healthz(State(app): State<App>) -> Json<serde_json::Value> {
     let mut payload = json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": VERSION,
+        "build_id": BUILD_ID.as_str(),
         "repository": env!("CARGO_PKG_REPOSITORY"),
     });
     if let Some(agent_version) = distribution::read_agent_version(&app.binaries_dir).await {
@@ -125,6 +130,19 @@ async fn healthz(State(app): State<App>) -> Json<serde_json::Value> {
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../web/dist/"]
 struct WebAssets;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+static BUILD_ID: LazyLock<String> = LazyLock::new(|| {
+    WebAssets::get("index.html").map_or_else(
+        || VERSION.to_owned(),
+        |index| {
+            format!(
+                "{VERSION}-{}",
+                hex::encode(&index.metadata.sha256_hash()[..6])
+            )
+        },
+    )
+});
 
 async fn serve_web(method: Method, uri: Uri) -> Response {
     let path = uri.path();
@@ -161,6 +179,42 @@ async fn no_store(mut response: Response) -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+        .headers_mut()
+        .insert("x-app-build", HeaderValue::from_static(&BUILD_ID));
+    response
+        .headers_mut()
+        .insert("x-app-version", HeaderValue::from_static(VERSION));
+    response
+}
+
+// A single request can verify twice around asynchronous password work.
+#[derive(Clone)]
+struct WebSession {
+    hash: String,
+    renewed: Arc<AtomicBool>,
+}
+
+async fn web_session(
+    State(app): State<App>,
+    mut request: axum::extract::Request,
+    next: middleware::Next,
+) -> Result<Response, Error> {
+    let token = session_cookie(request.headers())
+        .ok_or(Error::Unauthorized)?
+        .to_owned();
+    let session = WebSession {
+        hash: token_hash(&token),
+        renewed: Arc::default(),
+    };
+    request.extensions_mut().insert(session.clone());
+    let mut response = next.run(request).await;
+    if session.renewed.load(Ordering::Relaxed) {
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            app.cookie_header(&token, SESSION_SECONDS),
+        );
+    }
+    Ok(response)
 }
 
 impl App {
@@ -175,16 +229,17 @@ impl App {
             .map_err(|_| Error::Worker)?
     }
 
-    async fn web<T, F>(&self, headers: &HeaderMap, admin: bool, work: F) -> Result<T, Error>
+    async fn web<T, F>(&self, session: &WebSession, admin: bool, work: F) -> Result<T, Error>
     where
         T: Send + 'static,
         F: FnOnce(&mut Database, MemberIdentity) -> Result<T, Error> + Send + 'static,
     {
-        let token = session_cookie(headers)
-            .ok_or(Error::Unauthorized)?
-            .to_owned();
+        let session = session.clone();
         self.run(move |db| {
-            let member = db.verify_session(&token)?;
+            let (member, renewed) = db.verify_session(&session.hash)?;
+            if renewed {
+                session.renewed.store(true, Ordering::Relaxed);
+            }
             if admin && member.role != Role::Admin {
                 return Err(Error::Forbidden);
             }
@@ -225,7 +280,8 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
     if let Some(token) = session_cookie(&headers) {
         let hash = token_hash(token);
         app.run(move |db| {
-            db.sessions.remove(&hash);
+            db.conn
+                .execute("DELETE FROM sessions WHERE token_hash = ?1", [hash])?;
             Ok(())
         })
         .await?;
@@ -239,9 +295,9 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
 
 async fn auth_me(
     State(app): State<App>,
-    headers: HeaderMap,
+    axum::Extension(session): axum::Extension<WebSession>,
 ) -> Result<Json<MemberIdentity>, Error> {
-    app.web(&headers, false, |_, member| Ok(Json(member))).await
+    app.web(&session, false, |_, member| Ok(Json(member))).await
 }
 
 #[cfg(test)]

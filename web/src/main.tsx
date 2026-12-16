@@ -6,6 +6,7 @@ import { MyDetails, Overview } from './dashboard'
 import { Install } from './devices'
 import { SettingsPage } from './settings'
 import { message, roleLabel } from './ui'
+import { UpdateBanner, watchForeground } from './UpdateBanner'
 import './styles.css'
 
 const pages = [
@@ -112,10 +113,17 @@ function App() {
     void api.health(controller.signal).then(setHealth).catch(() => {
       // Build metadata is optional when the server is unreachable.
     })
-    return () => controller.abort()
+    const stop = watchForeground(() => {
+      void api.health(controller.signal).catch(() => {})
+    })
+    return () => {
+      stop()
+      controller.abort()
+    }
   }, [])
 
   return <>
+    <UpdateBanner />
     <Dashboard version={health?.version} />
     {health?.version && health.repository && <footer className="site-footer muted">
       <span>v{health.version}</span>

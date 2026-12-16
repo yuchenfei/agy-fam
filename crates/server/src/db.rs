@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 use chrono::Utc;
 use protocol::{
@@ -11,7 +11,7 @@ use rusqlite::{params, types::Type, Connection, OptionalExtension, Row, Transact
 use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Error;
+use crate::{Error, SESSION_SECONDS};
 
 pub struct BootstrapAdmin {
     pub name: String,
@@ -26,12 +26,6 @@ pub struct GeneratedAdminTokens {
 
 pub struct Database {
     pub(crate) conn: Connection,
-    pub(crate) sessions: HashMap<String, Session>,
-}
-
-pub(crate) struct Session {
-    pub member_id: i64,
-    pub expires_at: i64,
 }
 
 pub(crate) fn now() -> i64 {
@@ -155,6 +149,15 @@ impl Database {
                 tx.pragma_update(None, "user_version", 1)?;
             }
             1 => {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS sessions (
+                        token_hash TEXT PRIMARY KEY NOT NULL,
+                        member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                        expires_at INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS sessions_by_member ON sessions(member_id);
+                    CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);",
+                )?;
                 // Convert the old minute threshold using the historical 10-minute cadence.
                 tx.execute(
                     "INSERT OR IGNORE INTO settings (key, value) VALUES
@@ -220,13 +223,7 @@ impl Database {
             insert_member(&tx, &admin.name, Role::Admin, &web_token, &ingest_token)?;
         }
         tx.commit()?;
-        Ok((
-            Self {
-                conn,
-                sessions: HashMap::new(),
-            },
-            generated,
-        ))
+        Ok((Self { conn }, generated))
     }
 
     pub(crate) fn verify_web_token(&self, token: &str) -> Result<MemberIdentity, Error> {
@@ -277,26 +274,32 @@ impl Database {
         rows.collect()
     }
 
-    pub(crate) fn revoke_sessions(&mut self, member_id: i64, keep_hash: Option<&str>) {
-        self.sessions.retain(|hash, session| {
-            session.member_id != member_id || keep_hash == Some(hash.as_str())
-        });
+    pub(crate) fn verify_session(&self, hash: &str) -> Result<(MemberIdentity, bool), Error> {
+        let now = now();
+        let (member, expires_at) = self.conn.query_row(
+            "SELECT m.id, m.name, m.role, m.username, m.password_hash IS NULL, m.google_email, s.expires_at
+             FROM sessions s JOIN members m ON m.id = s.member_id
+             WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND m.enabled = 1",
+            params![hash, now],
+            |row| Ok((identity(row)?, row.get::<_, i64>(6)?)),
+        ).optional()?.ok_or(Error::Unauthorized)?;
+        let renewed = expires_at <= now + SESSION_SECONDS / 2
+            && self.conn.execute(
+                "UPDATE sessions SET expires_at = ?1 WHERE token_hash = ?2 AND expires_at = ?3",
+                params![now + SESSION_SECONDS, hash, expires_at],
+            )? == 1;
+        Ok((member, renewed))
     }
+}
 
-    pub(crate) fn verify_session(&self, token: &str) -> Result<MemberIdentity, Error> {
-        let session = self
-            .sessions
-            .get(&token_hash(token))
-            .filter(|session| session.expires_at > now())
-            .ok_or(Error::Unauthorized)?;
-        self.conn
-            .query_row(
-                "SELECT id, name, role, username, password_hash IS NULL, google_email
-                 FROM members WHERE enabled = 1 AND id = ?1",
-                [session.member_id],
-                identity,
-            )
-            .optional()?
-            .ok_or(Error::Unauthorized)
-    }
+pub(crate) fn revoke_sessions(
+    conn: &Connection,
+    member_id: i64,
+    keep_hash: Option<&str>,
+) -> Result<(), Error> {
+    conn.execute(
+        "DELETE FROM sessions WHERE member_id = ?1 AND token_hash IS NOT ?2",
+        params![member_id, keep_hash],
+    )?;
+    Ok(())
 }

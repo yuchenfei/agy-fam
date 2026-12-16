@@ -1,8 +1,4 @@
-use axum::{
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    Json,
-};
+use axum::{extract::State, http::StatusCode, Extension, Json};
 use protocol::{
     AdminDeviceView, ChangePasswordRequest, MemberIdentity, RotateIngestTokenResponse,
     UpdateProfileRequest,
@@ -15,15 +11,15 @@ use crate::{
         verify_password,
     },
     body,
-    db::{member_name, token_hash},
-    session_cookie, App, Body, Error,
+    db::member_name,
+    App, Body, Error,
 };
 
 pub(crate) async fn rotate_ingest_token(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
 ) -> Result<Json<RotateIngestTokenResponse>, Error> {
-    app.web(&headers, false, |db, member| {
+    app.web(&session, false, |db, member| {
         Ok(Json(RotateIngestTokenResponse {
             ingest_token: db.rotate_ingest_token(member.id)?,
         }))
@@ -33,9 +29,9 @@ pub(crate) async fn rotate_ingest_token(
 
 pub(crate) async fn devices(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
 ) -> Result<Json<Vec<AdminDeviceView>>, Error> {
-    app.web(&headers, false, |db, member| {
+    app.web(&session, false, |db, member| {
         Ok(Json(db.devices(Some(member.id))?))
     })
     .await
@@ -43,10 +39,10 @@ pub(crate) async fn devices(
 
 pub(crate) async fn profile(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     request: Body<UpdateProfileRequest>,
 ) -> Result<Json<MemberIdentity>, Error> {
-    app.web(&headers, false, move |db, member| {
+    app.web(&session, false, move |db, member| {
         let request = body(request)?;
         let username = request.username.as_deref().map(valid_username).transpose()?;
         let name = request.name.as_deref().map(member_name).transpose()?;
@@ -64,15 +60,13 @@ pub(crate) async fn profile(
 
 pub(crate) async fn change_password(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(session): Extension<crate::WebSession>,
     request: Body<ChangePasswordRequest>,
 ) -> Result<StatusCode, Error> {
     const INCORRECT_PASSWORD: Error = Error::Credentials("invalid current password");
-    let session = session_cookie(&headers)
-        .map(token_hash)
-        .ok_or(Error::Unauthorized)?;
+    let keep_hash = session.hash.clone();
     let (old_hash, request) = app
-        .web(&headers, false, move |db, member| {
+        .web(&session, false, move |db, member| {
             let request = body(request)?;
             let hash: String = db
                 .conn
@@ -93,15 +87,17 @@ pub(crate) async fn change_password(
         Ok((old_hash, hash_password(&request.new_password)?))
     })
     .await?;
-    app.web(&headers, false, move |db, member| {
-        let changed = db.conn.execute(
+    app.web(&session, false, move |db, member| {
+        let tx = db.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE members SET password_hash = ?2 WHERE id = ?1 AND enabled = 1 AND password_hash = ?3",
             params![member.id, new_hash, old_hash],
         )?;
         if changed == 0 {
             return Err(INCORRECT_PASSWORD);
         }
-        db.revoke_sessions(member.id, Some(&session));
+        crate::db::revoke_sessions(&tx, member.id, Some(&keep_hash))?;
+        tx.commit()?;
         Ok(StatusCode::NO_CONTENT)
     }).await
 }

@@ -11,6 +11,14 @@ CREATE TABLE members (
     google_email TEXT
 );
 
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_by_member ON sessions(member_id);
+CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);
+
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
     member_id INTEGER NOT NULL REFERENCES members(id),
