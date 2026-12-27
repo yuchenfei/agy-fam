@@ -4,7 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
     <title>共享用量看板 · agy-fam</title>
+    <script>
+      ;(() => {
+        let mode = 'auto'
+        try {
+          const saved = localStorage.getItem('agy-fam.theme')
+          if (saved === 'light' || saved === 'dark') mode = saved
+        } catch {}
+        const dark =
+          mode === 'dark' ||
+          (mode === 'auto' && typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches)
+        const root = document.documentElement
+        root.dataset.theme = dark ? 'dark' : 'light'
+        root.dataset.themeMode = mode
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

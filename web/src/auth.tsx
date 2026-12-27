@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api, type LoginRequest, type Member } from './api'
 import { GoogleEmailField, IdentityFields, PasswordFields, useFormAction, validatePassword } from './forms'
+import { ThemeSwitch } from './ThemeSwitch'
 import { message } from './ui'
 
 export async function signIn(credentials: LoginRequest) {
@@ -40,7 +41,10 @@ export function Login({ signedIn, initialError }: { signedIn: (member: Member) =
   }
 
   return <main className="auth-shell"><div className="auth-panel panel">
-    <div className="brand">agy-fam</div>
+    <div className="auth-header">
+      <div className="brand">agy-fam</div>
+      <ThemeSwitch />
+    </div>
     <h1>登录共享用量看板</h1>
     <form className="form-fields" onSubmit={(event) => void submit(event)}>
       {useToken ? <label key="token">激活 Token<input name="token" type="password" autoComplete="off" required /></label> : <>

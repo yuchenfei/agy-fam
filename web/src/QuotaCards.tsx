@@ -146,7 +146,7 @@ function QuotaWindow(props: WindowProps) {
     <div className="quota-row"><b>{label}</b><strong>{left === null ? '未知' : left.toFixed(1) + '%'}</strong></div>
     <div role="progressbar" aria-label={label + '额度'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={left ?? undefined}
       className={left === null ? 'quota-track quota-unknown' : 'quota-track'}>
-      {left !== null && <span style={{ width: left + '%', background: left <= 15 ? '#b45309' : 'var(--accent)' }} />}
+      {left !== null && <span style={{ width: left + '%', background: left <= 15 ? 'var(--alert)' : 'var(--accent)' }} />}
       {pace && reset !== null && <i style={{ left: pace.expected + '%' }}
         title={`周期进度 ${(100 - pace.expected).toFixed(1)}% · 匀速应剩余 ${pace.expected.toFixed(1)}% · 重置于 ${dateTime(reset)}`} />}
     </div>
@@ -199,7 +199,7 @@ function Sparkline({ history, pool, windowKey: key, reset, now, gap, left }: Win
             points.slice(1).map(p => `H${x(p.at)}V${100 - p.left}`).join('')
           return <g key={first.at}>
             <svg viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
-              <path d={path + `V100H${Math.max(0, x(first.at))}Z`} fill="currentColor" opacity=".09" />
+              <path d={path + `V100H${Math.max(0, x(first.at))}Z`} fill="currentColor" style={{ opacity: 'var(--spark-fill, .09)' }} />
               <path d={path} fill="none" stroke="currentColor" strokeWidth="1.7" vectorEffect="non-scaling-stroke" />
             </svg>
             <circle cx={x(last.at) + '%'} cy={100 - last.left + '%'} r="2.5" fill="currentColor" />

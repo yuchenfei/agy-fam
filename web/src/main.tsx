@@ -5,6 +5,8 @@ import { api, ApiError, type Member, type Range } from './api'
 import { MyDetails, Overview } from './dashboard'
 import { Install } from './devices'
 import { SettingsPage } from './settings'
+import { useTheme } from './theme'
+import { ThemeSwitch } from './ThemeSwitch'
 import { message, roleLabel } from './ui'
 import { UpdateBanner, watchForeground } from './UpdateBanner'
 import './styles.css'
@@ -87,6 +89,7 @@ function Dashboard({ version }: { version?: string }) {
           <a href={href} key={href} aria-current={page.href === href ? 'page' : undefined} onClick={(event) => navigate(event, href)}>{label}</a>,
         )}</nav>
       </>}
+      <ThemeSwitch />
       <div className="account"><div className="account-badge" title={`${viewer.name} · ${identity}`}>
         <span>{viewer.name}</span><small className="muted">{identity}</small>
       </div><button onClick={() => void logout()} disabled={loggingOut}>退出登录</button></div>
@@ -107,6 +110,7 @@ function Dashboard({ version }: { version?: string }) {
 }
 
 function App() {
+  useTheme()
   const [health, setHealth] = useState<Awaited<ReturnType<typeof api.health>>>()
   useEffect(() => {
     const controller = new AbortController()

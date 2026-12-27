@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { Amount, Range, Trend } from './api'
+import { useTheme } from './theme'
 import { aggregate, automatic, fit, memberKey, modelKey, quota, restore, widths } from './trends'
 import { count, dateTime, Cost } from './ui'
 
@@ -9,7 +10,11 @@ const views = { remaining: '剩余额度', used: '期间消耗（估算）', hid
 const dimensions = { members: '按成员', models: '按模型' }
 const pools = ['Gemini', 'Claude & GPT']
 export const windows = ['5h', '7d'] as const
-export const colors = { '5h': '#a43c16', '7d': '#5832ac' }
+export const themeSeriesColors = {
+  light: { '5h': '#a43c16', '7d': '#5832ac' },
+  dark: { '5h': '#f08050', '7d': '#a78bfa' },
+} as const
+export const colors = themeSeriesColors.light
 export type Metric = keyof typeof metrics
 export type View = keyof typeof views
 export type Dimension = keyof typeof dimensions
@@ -95,6 +100,8 @@ function Choice<T extends string>({
 }
 
 export function Trends({ range, data }: { range: Range; data: Trend }) {
+  const { resolved: theme } = useTheme()
+  const seriesColors = themeSeriesColors[theme]
   const length = data.end - data.start
   const [metric, setMetric] = useState<Metric>('usd')
   const [dimension, setDimension] = useState<Dimension>('members')
@@ -139,7 +146,7 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
   const legend =
     view === 'hidden'
       ? bars
-      : [...bars, ...windows.map((w) => ({ key: w, label: w + (w === '5h' ? ' 实线' : ' 虚线'), color: colors[w] }))]
+      : [...bars, ...windows.map((w) => ({ key: w, label: w + (w === '5h' ? ' 实线' : ' 虚线'), color: seriesColors[w] }))]
   const minimum = lock || data.base_seconds
   function setBounds([a, b]: [number, number]) {
     pin(a === 0 && b === length ? null : [data.start + a, data.start + b])
@@ -191,7 +198,7 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
               lines.map(({ bins }, j) => {
                 const { sample, used, reset, gap, covered } = bins[index]
                 return (
-                  <p key={j} style={{ color: colors[windows[j]] }}>
+                  <p key={j} style={{ color: seriesColors[windows[j]] }}>
                     {windows[j]}{' '}
                     {view === 'used'
                       ? used === null
@@ -258,7 +265,7 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
       <div
         className="zoom-track"
         style={{
-          background: `linear-gradient(to right,#dde7e9 ${(100 * left) / length}%,#008675 0 ${(100 * right) / length}%,#dde7e9 0)`,
+          background: `linear-gradient(to right,var(--track) ${(100 * left) / length}%,var(--accent) 0 ${(100 * right) / length}%,var(--track) 0)`,
         }}
       >
         <input
@@ -310,7 +317,7 @@ export function Trends({ range, data }: { range: Range; data: Trend }) {
         ))}
         <Suspense fallback={<p role="status">加载趋势图…</p>}>
           <Chart
-            {...{ charts, bars, metric, dimension, view, hidden, width, left, right, index, move, setCursor }}
+            {...{ charts, bars, metric, dimension, view, hidden, width, left, right, index, move, setCursor, theme }}
             onHover={setHover}
             start={data.start}
           />

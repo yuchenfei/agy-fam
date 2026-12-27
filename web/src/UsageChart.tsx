@@ -3,7 +3,8 @@ import { init, use, type ECharts } from 'echarts/core'
 import { GridComponent } from 'echarts/components'
 import { BarChart, LineChart } from 'echarts/charts'
 import { SVGRenderer } from 'echarts/renderers'
-import { colors, windows, type Charts, type Dimension, type Legend, type Metric, type View } from './TrendsPanel'
+import type { ResolvedTheme } from './theme'
+import { themeSeriesColors, windows, type Charts, type Dimension, type Legend, type Metric, type View } from './TrendsPanel'
 import { reduceLine } from './trends'
 
 use([GridComponent, BarChart, LineChart, SVGRenderer])
@@ -20,15 +21,26 @@ type Props = {
   left: number
   right: number
   index: number
+  theme: ResolvedTheme
   move: (mid: number, size: number) => void
   setCursor: (offset: number, tapY?: number) => void
   onHover: (hover: { x: number; y: number } | null) => void
 }
 
+const chartPalette = {
+  light: { axis: '#b8c8cd', label: '#48616d', split: '#d5e0e3' },
+  dark: { axis: '#39505d', label: '#97b0bc', split: '#243843' },
+} as const
+
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 })
-function options({ charts, bars, metric, dimension, view, hidden, width, start, left, right }: Props, pixels: number) {
+function options(
+  { charts, bars, metric, dimension, view, hidden, width, start, left, right, theme }: Props,
+  pixels: number,
+) {
   const remaining = view === 'remaining',
     show = view !== 'hidden'
+  const palette = chartPalette[theme]
+  const lineColors = themeSeriesColors[theme]
   const span = right - left
   const unit = metric === 'usd' ? 'USD' : metric === 'tokens' ? 'Token' : '次'
   const x = (i: number) => start + width * (i + 0.5)
@@ -55,17 +67,22 @@ function options({ charts, bars, metric, dimension, view, hidden, width, start, 
       max: start + right,
       interval: span / (pixels < 450 ? 3 : 6),
       splitLine: { show: false },
-      axisLabel: { hideOverlap: true, formatter: (v: number) => time.format(v * 1000) },
+      axisLine: { lineStyle: { color: palette.axis } },
+      axisTick: { lineStyle: { color: palette.axis } },
+      axisLabel: { color: palette.label, hideOverlap: true, formatter: (v: number) => time.format(v * 1000) },
     })),
     yAxis: charts.flatMap((_, i) => [
       {
         gridIndex: i,
         type: 'value',
         name: unit,
+        nameTextStyle: { color: palette.label },
         min: 0,
         splitNumber: 3,
         minInterval: metric === 'usd' ? 0 : 1,
-        axisLabel: { formatter: (v: number) => compact.format(v) },
+        axisLine: { lineStyle: { color: palette.axis } },
+        axisLabel: { color: palette.label, formatter: (v: number) => compact.format(v) },
+        splitLine: { lineStyle: { color: palette.split } },
       },
       {
         gridIndex: i,
@@ -73,9 +90,12 @@ function options({ charts, bars, metric, dimension, view, hidden, width, start, 
         position: 'right',
         show,
         name: remaining ? '剩余 %' : '百分点',
+        nameTextStyle: { color: palette.label },
         min: 0,
         max: remaining ? 100 : undefined,
         interval: remaining ? 25 : undefined,
+        axisLine: { lineStyle: { color: palette.axis } },
+        axisLabel: { color: palette.label },
         splitLine: { show: false },
       },
     ]),
@@ -112,8 +132,8 @@ function options({ charts, bars, metric, dimension, view, hidden, width, start, 
               const k = p.dataIndex
               return points[k - 1]?.[1] == null && points[k + 1]?.[1] == null ? 7 : 0
             },
-            lineStyle: { width: 2, color: colors[w], type: j ? 'dashed' : 'solid' },
-            itemStyle: { color: colors[w] },
+            lineStyle: { width: 2, color: lineColors[w], type: j ? 'dashed' : 'solid' },
+            itemStyle: { color: lineColors[w] },
             data: points,
           },
         ]
@@ -124,7 +144,7 @@ function options({ charts, bars, metric, dimension, view, hidden, width, start, 
 }
 
 export default function UsageChart(props: Props) {
-  const { charts, bars, metric, dimension, view, hidden, width, start, left, right, index } = props
+  const { charts, bars, metric, dimension, view, hidden, width, start, left, right, index, theme } = props
   const node = useRef<HTMLDivElement>(null)
   const chart = useRef<ECharts | null>(null)
   const latest = useRef(props)
@@ -149,7 +169,7 @@ export default function UsageChart(props: Props) {
   }, [margin])
   useLayoutEffect(() => {
     chart.current?.setOption(options(latest.current, node.current!.clientWidth - 52 - margin), true)
-  }, [charts, bars, metric, dimension, view, hidden, width, start, left, right, margin])
+  }, [charts, bars, metric, dimension, view, hidden, width, start, left, right, margin, theme])
 
   const surface = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
