@@ -50,8 +50,10 @@ export function QuotaCards({ data }: { data: Pick<Summary, 'quota_pools' | 'quot
   const pools = [...data.quota_pools].sort((a, b) => Number(b.pool_name === 'Gemini') - Number(a.pool_name === 'Gemini'))
   return <section aria-labelledby="quota-title">
     <div className="section-heading quota-heading">
-      <h2 id="quota-title">实时共享池限额</h2><span className="muted">不随统计筛选变化</span>
-      <Probe probe={data.probe_status} now={now} />
+      <div className="quota-heading-info">
+        <h2 id="quota-title">实时共享池限额</h2>
+        <Probe probe={data.probe_status} now={now} />
+      </div>
       <button aria-pressed={visible} onClick={toggle}>{visible ? '隐藏' : '显示'}走势图</button>
     </div>
     {pools.length === 0 ? <div className="panel"><Empty>等待探针上报共享池限额</Empty></div> :
@@ -188,10 +190,10 @@ function QuotaWindow(props: WindowProps) {
         {paceText(pace.diff)}
       </span>}
     </div>
-    <div className="quota-row muted">
+    <div className="quota-row quota-usage muted">
       <span>累计消耗 {balance(used)}</span>
       {refills.length > 0 && <>
-        <span className="quota-spare">补满 {refills.length} 次</span>
+        <span className="quota-spare">补满 {refills.length} 次 · 赠额 +{balance(added)}</span>
         <span>最近补满后消耗 {balance(used === null ? null : Math.max(0, used - added))}</span>
       </>}
     </div>
@@ -206,8 +208,7 @@ function Sparkline({ history, pool, windowKey: key, reset, now, gap, left, refil
   const { x0, x1, x, segments, nowX } = series
   const eta = left === 0 && (reset === null || now < reset) ? { kind: 'empty' } as const
     : left === null ? null : computeQuotaEta(segments.at(-1) ?? [], x0, reset, windows[key], now, gap, refills)
-  const from = stamp(x0, key)
-  const to = stamp(x1, key)
+  const label = pool + ' ' + labels[key] + '额度走势'
   const sample = pointer && hoverSample(series, pointer.x, pointer.tolerance)
   const markers = refills.filter(({ at }) => at >= x0 && at <= now && at < x1)
     .sort((a, b) => a.at - b.at)
@@ -215,13 +216,13 @@ function Sparkline({ history, pool, windowKey: key, reset, now, gap, left, refil
 
   return <>
     <div className="quota-row spark-heading">
-      <span>{from} – {to} · {reset === null ? '最近 ' + key : '当前 ' + key + ' 周期'}</span>
+      <span>{reset === null ? '最近 ' + key : '当前 ' + key + ' 周期'}</span>
       {eta && <span className={eta.kind === 'enough' ? '' : 'quota-alert'}>
         {eta.kind === 'empty' ? '已耗尽' : eta.kind === 'enough' ? '按当前节奏重置前够用' :
           `按当前节奏约 ${duration(eta.seconds)} 后耗尽`}
       </span>}
     </div>
-    <button className="quota-spark" aria-label={pool + ' ' + labels[key] + '额度走势图'} aria-expanded={expanded}
+    <button className="quota-spark" aria-label={label + '图'} aria-expanded={expanded}
       aria-description={markers.length ? markers.map(marker => marker.label).join('；') : undefined}
       onClick={() => setExpanded(!expanded)} onPointerLeave={() => setPointer(null)}>
       <svg width="100%" height="100%" aria-hidden="true"
@@ -258,10 +259,13 @@ function Sparkline({ history, pool, windowKey: key, reset, now, gap, left, refil
         {sample && <line x1={sample.x + '%'} x2={sample.x + '%'} y2="100%" stroke="var(--ink)" />}
       </svg>
       {!segments.length && <span className="spark-empty">暂无数据</span>}
-      {sample && <span className="spark-tip" style={{ left: sample.x + '%', transform: `translateX(-${sample.x}%)` }}>
+    </button>
+    <output className="quota-row spark-axis" aria-label={label + '读数'} aria-live="off">
+      <span>{stamp(x0, key)}</span>
+      {sample && <span className="spark-tip">
         {stamp(sample.at, key)} · {sample.left !== null ? `剩余 ${sample.left.toFixed(1)}% · ${paceText(-sample.delta)}` : '暂无数据'}
       </span>}
-    </button>
-    <div className="quota-row spark-axis"><span>{from}</span><span>{to}</span></div>
+      <span>{stamp(x1, key)}</span>
+    </output>
   </>
 }

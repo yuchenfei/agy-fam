@@ -19,7 +19,7 @@ after(() => browser.close())
 const past = 1704085200
 const active = 1704121200
 const totals = { input_tokens: 42, cached_tokens: 0, output_tokens: 0, thinking_tokens: 0, request_count: 1, est_cost_usd: 1 }
-async function dashboard(t, { summary, trend, refills = [] } = {}) {
+async function dashboard(t, { summary, trend, refills = [], incomplete = false } = {}) {
   const page = await browser.newPage({ baseURL })
   t.after(() => page.close())
   page.setDefaultTimeout(5000)
@@ -38,7 +38,7 @@ async function dashboard(t, { summary, trend, refills = [] } = {}) {
     const cycle = range === '30d' ? undefined : {
       start: end - (range === '5h' ? 18000 : 604800), end, current: end === current,
       previous: end === past ? null : past, next: end === current ? null : current,
-      incomplete: false, used_pct: end === active ? 42 : 81, refills,
+      incomplete, used_pct: end === active ? 42 : 81, refills,
     }
     const json = url.pathname.endsWith('/summary')
       ? { probe_status: { last_seen_at: null }, quota_pools: [], members: [], visibility_mode: 'transparent', ...summary }
@@ -49,6 +49,22 @@ async function dashboard(t, { summary, trend, refills = [] } = {}) {
   await page.getByText('累计消耗 42%').waitFor()
   return { page, requests, rollover: () => { current = 1704164400 } }
 }
+
+test('overview filters follow the live pools and stay with usage statistics on mobile', async t => {
+  const { page } = await dashboard(t, { summary: { quota_pools: [{
+    pool_name: 'Gemini', captured_at: active - 600, remaining_5h_pct: 20, remaining_7d_pct: 45,
+    reset_5h_at: active, reset_7d_at: active + 86400,
+  }] } })
+  await page.setViewportSize({ width: 390, height: 844 })
+  const balance = page.getByRole('progressbar', { name: '7 天剩余额度' })
+  const filter = page.getByRole('combobox', { name: '额度池' })
+  const cycle = page.getByRole('heading', { name: 'Gemini · 本轮 5h' })
+  assert.ok((await balance.boundingBox()).y < (await filter.boundingBox()).y)
+  assert.ok((await filter.boundingBox()).y < (await cycle.boundingBox()).y)
+  await filter.selectOption('claude')
+  await page.getByRole('heading', { name: 'Claude & GPT · 本轮 5h' }).waitFor()
+  assert.equal(await balance.getAttribute('aria-valuenow'), '45')
+})
 
 test('live quota disclosures stay open while changing filters, loading history and retrying a failed cycle', async t => {
   const pool = {
@@ -113,7 +129,13 @@ for (const elapsed of [7200, 3600]) {
     }
     const { page } = await dashboard(t, { trend, refills: [{ at: start + 3600, added_pct: 30 }] })
     await page.getByRole('link', { name: '我的明细' }).click()
-    await page.getByRole('button', { name: /查看补满后/ }).click()
+    const refill = page.getByRole('button', { name: /查看补满后/ })
+    const zoom = page.getByRole('button', { name: '缩放设置' })
+    assert.equal(await zoom.getAttribute('aria-expanded'), 'false')
+    assert.equal(await page.getByRole('slider').count(), 0)
+    await refill.click()
+    assert.equal(await refill.getAttribute('aria-pressed'), 'true')
+    await zoom.click()
     const left = page.getByRole('slider', { name: '视窗开始' })
     const right = page.getByRole('slider', { name: '视窗结束' })
     async function refresh(seconds) {
@@ -141,6 +163,50 @@ test('moving forward into the active cycle follows it on subsequent refreshes', 
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.getByText('累计消耗 81%').waitFor()
   assert.equal(requests.at(-1), 'summary?range=5h&pool=gemini')
+})
+
+test('member comparisons fit narrow screens without scrolling and keep desktop columns', async t => {
+  const usage = { ...totals, request_count: 1842, input_tokens: 120000, cached_tokens: 80000, est_cost_usd: 123.45 }
+  const { page } = await dashboard(t, { summary: { members: [
+    { member_id: 1, member_name: '测试成员甲', is_self: true, totals: usage },
+    { member_id: null, member_name: null, is_self: false, totals: { ...usage, partial: true } },
+  ] } })
+  const comparison = page.getByRole('region', { name: '成员用量对比' })
+  const cells = comparison.locator('tbody tr').first().locator('td')
+  const bounds = () => cells.evaluateAll(list => list.map(el => el.getBoundingClientRect().toJSON()))
+  assert.equal(new Set((await bounds()).map(cell => cell.top)).size, 1)
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 700 })
+    const boxes = await bounds()
+    assert.equal(boxes.length, 4)
+    assert.ok(boxes.every(box => box.left >= 0 && box.right <= width && box.height > 0))
+    assert.equal(new Set(boxes.map(cell => cell.top)).size, 2)
+    assert.ok(await comparison.locator('td').evaluateAll(list => list.every(el => el.scrollWidth <= el.clientWidth)))
+    assert.equal(await cells.nth(2).textContent(), '$123.45 (50%)')
+    assert.equal(await cells.last().textContent(), '40%')
+  }
+})
+
+test('mobile details show the live refill and chart in the first viewport', async t => {
+  const start = active - 18000
+  const { page } = await dashboard(t, {
+    refills: [{ at: start + 3600, added_pct: 30 }], incomplete: true,
+    trend: {
+      viewer_id: 1, visibility_mode: 'transparent', start, end: active - 120,
+      base_seconds: 300, sample_seconds: 300, stale_seconds: 900, usage: [], history: [],
+      unassigned: { tokens: 0, requests: 0, usd: null, partial: false },
+    },
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('link', { name: '我的明细' }).click()
+  const chart = page.locator('.plot-surface i')
+  await chart.waitFor({ state: 'attached' })
+  const box = await chart.boundingBox()
+  assert.ok(box.y + box.height <= 844, 'chart ends at ' + (box.y + box.height))
+  await page.getByRole('radio', { name: '本轮 7d' }).check()
+  await page.getByRole('combobox', { name: '额度池' }).selectOption('claude')
+  await page.getByRole('heading', { name: 'Claude & GPT · 本轮 7d' }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
 })
 
 test('mobile cycle navigation fits on one row without horizontal scrolling', async t => {

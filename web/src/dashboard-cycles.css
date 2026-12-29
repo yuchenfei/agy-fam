@@ -1,3 +1,11 @@
+.usage-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem;
+  margin-top: .5rem;
+}
 .dashboard-filters, .cycle-actions, .cycle-usage, .cycle-summary ul {
   display: flex;
   flex-wrap: wrap;
@@ -18,12 +26,59 @@
 .cycle-summary ul { font-size: .9rem; color: var(--muted); }
 .cycle-summary li { padding: .2rem .55rem; background: var(--subtle); border-radius: .4rem; }
 .cycle-usage strong { color: var(--accent); }
+.refill-total { font-size: .9rem; white-space: nowrap; color: var(--accent); }
+
+@media (max-width: 46rem) {
+  .member-comparison thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .member-comparison table { display: block; }
+  .member-comparison tbody { display: grid; gap: .65rem; }
+  .member-comparison tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .65rem .8rem;
+    padding: .8rem;
+    border: 1px solid var(--line);
+    border-radius: .65rem;
+  }
+  .member-comparison tbody th:first-child { grid-column: 1 / -1; max-width: none; padding: 0; }
+  .member-comparison td { padding: 0; white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
+  .member-comparison td::before { display: block; font-size: .82rem; color: var(--muted); font-weight: 400; }
+  .member-comparison td:nth-of-type(1)::before { content: '总 Token' / ''; }
+  .member-comparison td:nth-of-type(2)::before { content: '调用次数' / ''; }
+  .member-comparison td:nth-of-type(3)::before { content: '等效费用' / ''; }
+  .member-comparison td:nth-of-type(4)::before { content: '缓存命中率' / ''; }
+}
 
 @media (max-width: 42rem) {
-  .dashboard-filters, .dashboard-filters select, .dashboard-filters .range { width: 100%; }
+  :is(.page-heading, .usage-heading):has(> .dashboard-filters) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: .55rem;
+  }
+  .page-heading:has(> .dashboard-filters) { margin-bottom: 1rem; }
+  .dashboard-filters { display: contents; }
+  .dashboard-filters .range { grid-column: 1 / -1; }
   .dashboard-filters label, .cycle-actions button { flex: auto; text-align: center; }
   .dashboard-filters .range span { padding-inline: .25rem; }
-  .cycle-summary { grid-template-columns: minmax(0, 1fr); }
+  .cycle-summary {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: .75rem;
+    gap: .4rem;
+    font-size: .9rem;
+  }
+  .cycle-usage { gap: .2rem .75rem; }
   .cycle-actions { gap: .4rem; }
-  .cycle-actions button { min-height: 44px; padding-inline: .4rem; }
+  .cycle-actions button { min-height: 44px; padding-inline: .5rem; }
+}
+@media (min-width: 23rem) and (max-width: 42rem) {
+  .cycle-summary[data-current=true] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .cycle-summary h2 { font-size: 1.05rem; }
 }

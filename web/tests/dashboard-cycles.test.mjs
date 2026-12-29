@@ -51,7 +51,7 @@ test('cumulative usage includes each dated refill while latest usage excludes th
     refills: [{ at: 1704070800, added_pct: 63 }, { at: 1704078000, added_pct: 70.5 }],
   })
   const text = markup.replace(/<[^>]*>/g, '')
-  assert.match(text, /累计消耗 154\.5%/)
+  assert.match(text, /累计消耗 154\.5%（含补满 \+133\.5%）/)
   assert.match(text, /最近补满后消耗 21%/)
   assert.match(markup, /2024-01-01T01:00:00.*补满 \+63%.*2024-01-01T03:00:00.*补满 \+70\.5%/)
 })
@@ -72,7 +72,7 @@ test('my trend is restricted to the selected pool', () => {
 
 test('incomplete current cycles flag missing data and distinguish official deadline from usage so far', () => {
   const markup = render(MyDetails, { ...past, current: true, next: null, incomplete: true, used_pct: null })
-  assert.match(markup, /数据不完整/)
+  assert.match(markup, /数据不完整.*采样不足.*可能漏记补满/)
   assert.match(markup, /官方截止.*2024-01-01T05:00:00/)
   assert.match(markup, /统计至当前/)
   assert.match(markup, /累计消耗 —/)

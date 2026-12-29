@@ -60,10 +60,39 @@ test('a short live cycle reads through the last real second, not the next whole 
   assert.doesNotMatch(html, /过期/)
 })
 
+test('the initial readout is collapsed with a keyboard alternative to tapping a bar', () => {
+  const html = render({ pool: 'Gemini', range: '5h', data: trend })
+  const toggle = html.match(/<button([^>]*)>分时明细<\/button>/)
+  assert.ok(toggle, 'missing keyboard access to bar details')
+  assert.match(toggle[1], /aria-expanded="false"/)
+  const readoutId = toggle[1].match(/aria-controls="([^"]+)"/)[1]
+  const region = html.match(/<div[^>]*aria-label="完整分时明细"[^>]*>/)[0]
+  assert.ok(region.includes(`id="${readoutId}"`))
+  assert.match(region, /hidden=""/)
+  assert.match(html, /上一柱.*下一柱.*Gemini 合计/)
+  assert.match(html, /点击柱.*双指/)
+  assert.doesNotMatch(html, /title="[^"]*Ctrl/)
+})
+
 test('the partial last bar is centred inside the cycle, aligned with the quota point', () => {
   const bars = aggregate([], 100, 420, 300)
   assert.deepEqual(bars.map((bin) => bin.center), [250, 410])
   assert.deepEqual(quota([], 100, 420, 300, 360).usageLine, [[250, null], [410, null]])
+})
+
+test('only the three main selectors are exposed until the zoom settings are expanded', () => {
+  const html = render({ pool: 'Gemini', range: '5h', data: trend })
+  const toggle = html.match(/<button([^>]*)>缩放设置<\/button>/)
+  assert.ok(toggle, 'missing zoom disclosure')
+  assert.match(toggle[1], /aria-expanded="false"/)
+  const panelId = toggle[1].match(/aria-controls="([^"]+)"/)[1]
+  const panel = html.match(/<section([^>]*)>([\s\S]*?)<\/section>/)
+  assert.ok(panel[1].includes(`id="${panelId}"`))
+  assert.match(panel[1], /hidden=""/)
+  assert.match(panel[2], /每柱粒度.*放大.*缩小.*视窗开始.*视窗结束/)
+  const main = html.replace(panel[0], '')
+  assert.match(main, /用量指标.*分组.*额度视角/)
+  assert.doesNotMatch(main, /重置缩放|每柱粒度|视窗开始|视窗结束/)
 })
 
 test('short cycles keep both zoom handles at the real bounds until at least six columns fit', () => {
@@ -89,6 +118,22 @@ test('current and historical plots offer a time-stamped jump for each refill in 
     assert.ok(html.includes(`查看补满后 ${time} · +64.5%`))
     assert.match(html, /补满后 [^"]+ · \+20%/)
   }
+})
+
+test('adjacent refills have separate visible time and percentage buttons above the plot', () => {
+  const start = new Date(2025, 0, 1, 9).getTime() / 1000
+  const end = start + 18000
+  const refills = [{ at: start + 1080, added_pct: 64.5 }, { at: start + 1140, added_pct: 20 }]
+  const html = render({
+    pool: 'Gemini', range: '5h', data: { ...trend, start, end },
+    cycle: { ...cycle, start, end, refills },
+  })
+  const events = html.match(/aria-label="补满事件"[^>]*>(.*?)<\/div>/)?.[1]
+  assert.ok(events, 'missing refill events')
+  assert.ok(html.indexOf(events) < html.indexOf('<h3>Gemini'))
+  const buttons = [...events.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((match) => match[1])
+  assert.deepEqual(buttons, ['补满 09:18 +64.5%', '补满 09:19 +20%'])
+  assert.doesNotMatch(html, /点击图中/)
 })
 
 test('only the selected quota duration labels the confirmed refill in the chart readout', () => {

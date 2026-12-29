@@ -23,7 +23,7 @@ type Props = {
   index: number
   theme: ResolvedTheme
   move: (mid: number, size: number) => void
-  setCursor: (offset: number, tapY?: number) => void
+  setCursor: (offset: number, action: 'hover' | 'select', tapY?: number) => void
   onHover: (hover: { x: number; y: number } | null) => void
 }
 
@@ -193,10 +193,11 @@ export default function UsageChart(props: Props) {
       const offset = left + frac * (right - left)
       const bucket = Math.min(Math.floor(offset / width), Math.ceil(right / width) - 1)
       const snapped = Math.max(left, Math.min(right, charts[0].bins[bucket].center - start))
-      if (e.pointerType === 'touch') setCursor(snapped, e.clientY)
-      else {
+      if (e.type === 'pointerup') {
+        setCursor(snapped, 'select', e.pointerType === 'touch' ? e.clientY : undefined)
+      } else {
         onHover({ x: frac, y: e.clientY - rect.top })
-        if (bucket !== index || e.type === 'pointerdown') setCursor(snapped)
+        if (bucket !== index || e.type === 'pointerdown') setCursor(snapped, 'hover')
       }
     }
     function motion(e: PointerEvent) {
@@ -217,7 +218,7 @@ export default function UsageChart(props: Props) {
       else if (e.pointerType === 'mouse') inspect(e)
     }
     function release(e: PointerEvent) {
-      if (drag && !moved && e.type === 'pointerup' && e.pointerType === 'touch') inspect(e)
+      if (drag && !moved && e.type === 'pointerup') inspect(e)
       pointers.delete(e.pointerId)
       drag = undefined
     }

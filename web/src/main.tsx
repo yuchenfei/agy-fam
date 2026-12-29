@@ -97,9 +97,9 @@ function Dashboard({ version }: { version?: string }) {
     {logoutError && <p className="workspace form-error" role="alert">{logoutError}</p>}
     {settingUp ? <CredentialSetup member={viewer} completed={completeSetup} expired={expired} /> : <main className="workspace">
       <div className="page-heading"><h1>{page.label}</h1>
-        {(page.href === '/' || page.href === '/me') && <DashboardFilters {...selection} change={setSelection} />}
+        {page.href === '/me' && <DashboardFilters {...selection} change={setSelection} />}
       </div>
-      {page.href === '/' && <Overview key={viewer.id} viewerId={viewer.id} {...selection} selectCycle={selectCycle} expired={expired} />}
+      {page.href === '/' && <Overview key={viewer.id} viewerId={viewer.id} {...selection} change={setSelection} selectCycle={selectCycle} expired={expired} />}
       {page.href === '/me' && <MyDetails key={viewer.id} viewerId={viewer.id} {...selection} selectCycle={selectCycle} expired={expired} />}
       {page.href === '/install' && <Install expired={expired} />}
       {page.href === '/settings' && <SettingsPage viewer={viewer} updated={updateViewer} expired={expired} version={version} />}

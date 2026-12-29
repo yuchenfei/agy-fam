@@ -154,6 +154,14 @@ test('legacy summary without history renders both quota tracks and reports known
   assert.match(markup, /匀速应剩余/)
 })
 
+test('live quota heading keeps the probe status and trend toggle without a filter disclaimer', () => {
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: null, stale_after_minutes: 30 }, quota_pools: [],
+  } })
+  assert.match(markup, /实时共享池限额.*尚未收到探针心跳.*aria-pressed="true">隐藏走势图/)
+  assert.doesNotMatch(markup, /不随统计筛选变化/)
+})
+
 test('live quota shows Gemini first and keeps Claude & GPT balances visible in a closed disclosure', () => {
   const pool = { captured_at: 300, reset_5h_at: null, reset_7d_at: null }
   const markup = render(QuotaCards, { data: {
@@ -181,10 +189,9 @@ test('live windows count consumption across refills independently from the selec
     }],
   } })
   const [short, week] = markup.split('7 天剩余</b>')
-  assert.match(short, /累计消耗 130\.0%.*最近补满后消耗 40\.0%/)
-  assert.match(short, /补满 2 次/)
+  assert.match(short, /累计消耗 130\.0%.*补满 2 次 · 赠额 \+90\.0%.*最近补满后消耗 40\.0%/)
   assert.match(week, /累计消耗 25\.0%/)
-  assert.doesNotMatch(week, /最近补满后消耗/)
+  assert.doesNotMatch(week, /赠额|最近补满后消耗/)
 })
 
 test('live balances can rebound before a refill is confirmed without losing consumption', () => {
@@ -201,6 +208,32 @@ test('live balances can rebound before a refill is confirmed without losing cons
   assert.match(short, /aria-valuenow="100".*累计消耗 80.0%/)
   assert.doesNotMatch(short, /补满 1 次/)
   assert.match(week, /aria-valuenow="100".*累计消耗 115.0%.*补满 1 次.*最近补满后消耗 45.0%/)
+})
+
+test('live sparklines show the period and forecast above the plot and times only below it', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: now, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: now,
+      remaining_5h_pct: 0, reset_5h_at: null, remaining_7d_pct: 0, reset_7d_at: now + 86400 }],
+  } })
+  const text = markup.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(text, /累计消耗 100\.0% 最近 5h 已耗尽 暂无数据 \d\d:\d\d \d\d:\d\d/)
+  assert.match(text, /累计消耗 100\.0% 当前 7d 周期 已耗尽 暂无数据 \d\d\/\d\d \d\d:\d\d \d\d\/\d\d \d\d:\d\d/)
+})
+
+test('live sparkline time readouts follow their expandable plots', () => {
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: null, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: 300,
+      remaining_5h_pct: 60, reset_5h_at: 18000, remaining_7d_pct: 75, reset_7d_at: 604800 }],
+  } })
+  for (const label of ['5 小时', '7 天']) {
+    const plot = markup.split(`aria-label="Gemini ${label}额度走势图"`)[1].split('<button')[0]
+    const [inside, below] = plot.split('</button>')
+    assert.doesNotMatch(inside, /走势读数/)
+    assert.ok(below.includes(`aria-label="Gemini ${label}额度走势读数"`))
+  }
 })
 
 test('live sparkline marks each refill at its position on the original cycle', () => {

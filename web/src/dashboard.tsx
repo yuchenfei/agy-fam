@@ -5,13 +5,14 @@ import { QuotaCards } from './QuotaCards'
 import { Trends } from './TrendsPanel'
 
 export type Selection = { range: Range; pool: Pool; cycleEnd?: number }
+type FilterProps = Selection & { change: (selection: Selection) => void }
 type Props = Selection & { viewerId: number; selectCycle: (end?: number) => void; expired: () => void }
 
 const ranges: { value: Range; label: string }[] = [
   { value: '5h', label: '本轮 5h' }, { value: '7d', label: '本轮 7d' }, { value: '30d', label: '近 30 天' },
 ]
 
-export function DashboardFilters({ range, pool, change }: Selection & { change: (selection: Selection) => void }) {
+export function DashboardFilters({ range, pool, change }: FilterProps) {
   return <div className="dashboard-filters">
     <select aria-label="额度池" value={pool} onChange={event => change({ range, pool: event.target.value as Pool })}>
       <option value="gemini">Gemini</option>
@@ -39,7 +40,7 @@ function CycleSummary({ range, pool, cycle, cycleEnd, selectCycle }: Selection &
   }, [cycleEnd, cycle?.current, selectCycle])
   if (!cycle) return null
   const refilled = cycle.refills.reduce((sum, event) => sum + event.added_pct, 0)
-  return <section className="panel cycle-summary" aria-labelledby="cycle-title">
+  return <section className="panel cycle-summary" aria-labelledby="cycle-title" data-current={cycle.current}>
     <h2 id="cycle-title">{pool === 'gemini' ? 'Gemini' : 'Claude & GPT'} · {cycle.current ? '本轮' : '历史周期'} {range}</h2>
     <div className="cycle-actions">
       <button disabled={cycle.previous === null} onClick={() => selectCycle(cycle.previous ?? undefined)}>上一轮</button>
@@ -50,9 +51,11 @@ function CycleSummary({ range, pool, cycle, cycleEnd, selectCycle }: Selection &
       {cycle.start !== null && <><Timestamp at={cycle.start} /> 起 · </>}官方截止 <Timestamp at={cycle.end} />
       {cycle.current && '（统计至当前）'}
     </p>}
-    {cycle.incomplete && <span className="status warning">数据不完整</span>}
+    {cycle.incomplete && <span className="status warning">数据不完整 · 采样不足，可能漏记补满</span>}
     {cycle.end !== null && <p className="cycle-usage">
-      <strong>累计消耗 {cycle.used_pct === null ? '—' : `${count(cycle.used_pct)}%`}</strong>
+      <span><strong>累计消耗 {cycle.used_pct === null ? '—' : `${count(cycle.used_pct)}%`}</strong>
+        {refilled > 0 && <span className="refill-total">（含补满 +{count(refilled)}%）</span>}
+      </span>
       {cycle.refills.length > 0 && cycle.used_pct !== null && <span>最近补满后消耗 {count(Math.max(0, cycle.used_pct - refilled))}%</span>}
     </p>}
     {cycle.refills.length > 0 && <ul aria-label="补满明细">
@@ -86,7 +89,7 @@ function UsageCells({
   </>
 }
 
-export function Overview({ range, pool = 'gemini', cycleEnd, selectCycle, expired, viewerId }: Props) {
+export function Overview({ range, pool = 'gemini', cycleEnd, selectCycle, expired, viewerId, change }: Props & FilterProps) {
   const load = useCallback(async (signal: AbortSignal) => {
     const data = await api.summary(range, signal, pool, cycleEnd)
     if (data.members.some(member => member.is_self && member.member_id !== viewerId)) throw new ApiError(401, '会话已切换')
@@ -102,6 +105,10 @@ export function Overview({ range, pool = 'gemini', cycleEnd, selectCycle, expire
   const quota = data ?? live
   return <div className="stack">
     {quota && <QuotaCards data={quota} />}
+    <div className="usage-heading" role="group" aria-labelledby="usage-title">
+      <h2 id="usage-title">用量统计</h2>
+      <DashboardFilters range={range} pool={pool} change={change} />
+    </div>
     {!data || error ? <LoadState error={error} retry={retry} /> : <>
       <CycleSummary range={range} pool={pool} cycle={data.cycle} cycleEnd={cycleEnd} selectCycle={selectCycle} />
       {data.cycle?.end !== null && <MemberComparison data={data} range={range} pool={pool} />}
@@ -112,7 +119,7 @@ export function Overview({ range, pool = 'gemini', cycleEnd, selectCycle, expire
 function MemberComparison({ data, range, pool }: Selection & { data: Summary }) {
   const allTokens = data.members.reduce((sum, member) => sum + total(member.totals), 0)
   const allCost = data.members.reduce((sum, member) => sum + (member.totals.est_cost_usd ?? 0), 0)
-  return <section className="panel" aria-labelledby="member-usage-title">
+  return <section className="panel member-comparison" aria-labelledby="member-usage-title">
     <div className="section-heading">
       <h2 id="member-usage-title">成员用量对比{range === '30d' && <small className="muted"> · {pool === 'gemini' ? 'Gemini' : 'Claude & GPT'} · 近 30 天</small>}</h2>
       <span className="muted">{data.visibility_mode === 'transparent' ? '实名透明' : '其他成员合计'}</span>

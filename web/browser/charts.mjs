@@ -176,6 +176,16 @@ async function checkCapacity(width, username, fixture) {
     const { x, y, width, height } = await sibling.boundingBox()
     return { x, width, height, gap: y - above.y - above.height }
   }
+  if (username === 'alpha') {
+    await page.screenshot({ path: out + '/' + width + '-overview.png', fullPage: true })
+    const spark = first.locator('.quota-spark').first()
+    await spark.hover()
+    const tip = first.locator('.spark-tip')
+    await tip.waitFor()
+    const plot = await spark.boundingBox()
+    assert.ok((await tip.boundingBox()).y >= plot.y + plot.height, 'live reading is below the chart')
+    await page.mouse.move(0, 0)
+  }
   const before = await collapsedLayout()
   await toggle.click()
   assert.equal(await toggle.innerText(), '收起')
@@ -209,6 +219,7 @@ async function check(width, mode, username, empty = false) {
   const ctx = await browser.newContext({
     baseURL,
     viewport: { width, height: mobile ? 844 : 1000 },
+    colorScheme: mode === 'transparent' ? 'light' : 'dark',
     hasTouch: mobile,
     isMobile: mobile,
   })
@@ -248,8 +259,10 @@ async function check(width, mode, username, empty = false) {
   const peer = username === 'alpha' ? '测试乙' : '测试甲'
   assert.equal((await find('.trends').innerText()).includes(peer), mode === 'transparent')
   assert.match(await label(), /每柱 15 分钟/)
-  assert.equal(await button('重置缩放').isDisabled(), true)
-  assert.equal(await find('.readout').isVisible(), mobile)
+  assert.equal(await button('缩放设置').getAttribute('aria-expanded'), 'false')
+  assert.equal(await button('重置缩放').count(), 0)
+  assert.equal(await find('.readout').isVisible(), false)
+  assert.equal(await find('.trends').innerText().then(text => text.includes('Ctrl')), !mobile)
   assert.equal(await find('svg text').filter({ hasText: '剩余 %' }).count(), 1)
   assert.equal(await find('.price-note').count(), 0)
   assert.match(await find('.plot-title').innerText(), /5h .*7d /)
@@ -258,9 +271,12 @@ async function check(width, mode, username, empty = false) {
   const surface = find('.plot-surface')
   if (mobile) {
     const grid = find('.plot-surface i')
+    const refill = page.getByRole('button', { name: /查看补满后/ }).first()
+    const entry = await refill.boundingBox()
+    assert.ok(entry.height >= 44 && entry.y + entry.height <= (await surface.boundingBox()).y)
     const top = (await grid.boundingBox()).y
     assert.equal(await page.evaluate(() => scrollY), 0)
-    assert.ok(top + 8 < 844, 'first grid must be tappable without scrolling')
+    assert.ok(top + (await grid.boundingBox()).height <= 844, 'first grid fits on the initial screen')
     const beforeTap = await page.evaluate(() => scrollY)
     const bounds = await surface.boundingBox()
     await page.touchscreen.tap(bounds.x + bounds.width * 0.6, (await grid.boundingBox()).y + 8)
@@ -268,6 +284,7 @@ async function check(width, mode, username, empty = false) {
     assert.equal(await page.evaluate(() => scrollY), beforeTap)
     const total = find('.tap-readout strong')
     assert.match(await total.innerText(), /Gemini 合计 \$/)
+    assert.ok(await find('.readout').isVisible())
     assert.equal(await total.innerText(), await find('.readout .pool-grid strong').innerText())
     assert.ok(
       await total.evaluate((el) => {
@@ -280,6 +297,7 @@ async function check(width, mode, username, empty = false) {
   for (const side of ['开始', '结束'])
     assert.ok((await label()).includes(await page.getByLabel('视窗' + side).getAttribute('aria-valuetext')))
   if (mobile) {
+    await button('缩放设置').click()
     await button('放大').click()
     await button('重置缩放').click()
     assert.equal(await find('.tap-readout').count(), 0)
@@ -295,6 +313,8 @@ async function check(width, mode, username, empty = false) {
   assert.match(await find('.readout').textContent(), /Claude & GPT 合计 未知/)
   assert.doesNotMatch(await find('.readout').textContent(), /Gemini 合计/)
   await shot('unknown')
+  await button('分时明细').click()
+  assert.ok(await find('.readout').isVisible())
   if (mobile) {
     await button('上一柱').click()
     assert.match(await find('.readout').textContent(), /仅含已计价部分/)
@@ -365,6 +385,7 @@ async function check(width, mode, username, empty = false) {
   }
   await button('重置缩放').click()
   await button('我').click()
+  await button('缩放设置').click()
   await button('放大').click()
   assert.match(await label(), /每柱 10 分钟/)
   assert.equal(await find('.price-note').count(), 0)
@@ -460,6 +481,7 @@ async function check(width, mode, username, empty = false) {
   await selectPool('claude')
   assert.ok(await find('.price-note').isVisible(), 'partially priced coarse bucket')
   const n = requests.length
+  await button('缩放设置').click()
   for (const h of [6, 3, 2, 1]) {
     if (h !== 6) await button('放大').click()
     assert.ok((await label()).includes('每柱 ' + h + ' 小时'))
