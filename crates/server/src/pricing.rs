@@ -4,7 +4,7 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 // Offline fallback rates (USD per 1M tokens: input, cache_read, output),
-// verified against models.dev and OpenRouter official provider pricing on 2026-12-13.
+// verified against models.dev and OpenRouter official provider pricing on 2026-12-29.
 #[derive(Clone, Copy)]
 struct Rate(f64, f64, f64);
 
@@ -16,6 +16,7 @@ impl Default for PricingCatalog {
         let rates = [
             ("gemini-4-neon", Rate(3., 0.15, 15.)),
             ("gemini-4-hydrogen", Rate(1.5, 0.075, 7.5)),
+            ("gemini-helium", Rate(1.5, 0.075, 7.5)),
             ("gemini-4-carbon", Rate(4., 0.20, 20.)),
             ("gemini-4-argon", Rate(4., 0.20, 20.)),
             ("gemini-3.1-pro", Rate(2., 0.20, 12.)),
@@ -28,9 +29,14 @@ impl Default for PricingCatalog {
             ("gemini-2.5-pro", Rate(1.25, 0.125, 10.)),
             ("gemini-2.5-flash", Rate(0.30, 0.03, 2.50)),
             ("gemini-2.5-flash-lite", Rate(0.10, 0.01, 0.40)),
+            ("claude-opus-5-6", Rate(4., 0.20, 20.)),
+            ("claude-sonnet-5-6", Rate(2., 0.10, 10.)),
             ("claude-opus-5-5", Rate(4., 0.20, 20.)),
             ("claude-sonnet-5-5", Rate(2., 0.10, 10.)),
+            ("claude-haiku-5-5", Rate(0.10, 0.01, 0.50)),
             ("claude-opus-5", Rate(5., 0.50, 25.)),
+            ("claude-opus-4-8", Rate(5., 0.50, 25.)),
+            ("claude-opus-4-7", Rate(5., 0.50, 25.)),
             ("claude-opus-4-6", Rate(5., 0.50, 25.)),
             ("claude-opus-4-5", Rate(5., 0.50, 25.)),
             ("claude-sonnet-5", Rate(2., 0.20, 10.)),
@@ -147,7 +153,7 @@ impl PricingCatalog {
             timer.tick().await;
             match Self::fetch().await {
                 Ok(catalog) => *shared.write().await = catalog,
-                Err(err) => eprintln!("warning: models.dev pricing refresh failed: {err}"),
+                Err(err) => eprintln!("warning: models.dev pricing refresh failed: {err:?}"),
             }
         }
     }
@@ -198,6 +204,18 @@ mod tests {
                 Some(18.3)
             );
         }
+        assert_eq!(
+            catalog.estimate("gemini-helium", 1_000_000, 2_000_000, 1_000_000),
+            Some(9.15)
+        );
+        assert_eq!(
+            catalog.estimate("claude-opus-5-6", 1_000_000, 0, 1_000_000),
+            Some(24.)
+        );
+        assert_eq!(
+            catalog.estimate("claude-sonnet-5-6", 1_000_000, 0, 1_000_000),
+            Some(12.)
+        );
         assert_eq!(catalog.estimate("MODEL_PLACEHOLDER_M999", 1, 2, 3), None);
         assert_eq!(catalog.estimate("gemini-4-neon-unknown", 1, 2, 3), None);
     }
