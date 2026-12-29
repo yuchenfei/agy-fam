@@ -16,11 +16,14 @@ use crate::{
     App, Error, PricingCatalog,
 };
 
+#[path = "cycles.rs"]
+mod cycles;
+
 type Range = Result<Query<RangeQuery>, QueryRejection>;
 
-fn read_range(query: Range) -> Result<TimeRange, Error> {
+fn read_range(query: Range) -> Result<RangeQuery, Error> {
     let Query(query) = query.map_err(|err| Error::BadRequest(err.body_text()))?;
-    Ok(query.range.unwrap_or(TimeRange::Hours5))
+    Ok(query)
 }
 
 const SUMS: &str = "COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.cached_tokens), 0),
@@ -129,6 +132,11 @@ fn latest_quota(
             captured_at: row.get(5)?,
             source_device_id: row.get(6)?,
             capacity_estimate: None,
+            mixed_5h_usd: None,
+            used_5h_pct: None,
+            used_7d_pct: None,
+            refills_5h: Vec::new(),
+            refills_7d: Vec::new(),
         })
     })?;
     rows.collect()
@@ -140,6 +148,7 @@ fn member_summaries(
     reveal: bool,
     start: i64,
     end: i64,
+    pool: Option<&str>,
 ) -> rusqlite::Result<Vec<MemberUsageSummary>> {
     let group = if reveal { "m.id" } else { "m.id = ?1" };
     let mut statement = conn.prepare(&format!(
@@ -147,9 +156,10 @@ fn member_summaries(
                 CASE WHEN ?4 OR m.id = ?1 THEN m.name END, m.id = ?1, {SUMS}
          FROM members m LEFT JOIN usage_buckets u ON m.id = u.member_id
              AND u.bucket_start BETWEEN ?2 AND ?3 AND {FAMILY_SOURCE}
+             AND (?5 IS NULL OR pool(u.model) = ?5)
          GROUP BY {group} ORDER BY m.id = ?1 DESC, m.id",
     ))?;
-    let rows = statement.query_map(params![member_id, start, end, reveal], |row| {
+    let rows = statement.query_map(params![member_id, start, end, reveal, pool], |row| {
         Ok(MemberUsageSummary {
             member_id: row.get(0)?,
             member_name: row.get(1)?,
@@ -168,24 +178,38 @@ pub(crate) async fn summary(
     let catalog = app.pricing.read().await.clone();
     app.web(&session, false, move |db, member| {
         register_pricing(&db.conn, catalog)?;
-        let range = read_range(query)?;
         let ts = now();
         let tx = db.conn.transaction()?;
         let config = settings(&tx)?;
+        let stale_seconds = i64::from(config.probe_stale_minutes) * 60;
+        let window = cycles::window(&tx, read_range(query)?, ts, stale_seconds)?;
         let reveal = config.visibility_mode == VisibilityMode::Transparent;
         let start = ts - TimeRange::Days7.seconds();
-        let mut observations = history(&tx, start, ts)?;
-        // The trends query also returns a baseline before the requested range.
-        observations.retain(|point| point.at >= start);
+        let observations = history(&tx, start, ts, None, false)?;
         let mut quota_pools = latest_quota(&tx, member.id, reveal)?;
+        for pool in &mut quota_pools {
+            let name = &pool.snapshot.pool_name;
+            (pool.used_5h_pct, pool.refills_5h) =
+                cycles::live_usage(&observations, name, TimeRange::Hours5, ts, stale_seconds);
+            (pool.used_7d_pct, pool.refills_7d) =
+                cycles::live_usage(&observations, name, TimeRange::Days7, ts, stale_seconds);
+        }
         crate::capacity::populate(&tx, &mut quota_pools, ts, member.role == Role::Admin)?;
         let response = DashboardSummaryResponse {
-            range,
+            range: window.range,
+            cycle: window.cycle,
             visibility_mode: config.visibility_mode,
             probe_status: probe_status(&tx, member.id, reveal, ts, config.probe_stale_minutes)?,
-            quota_history: downsample(&observations, i64::from(config.probe_stale_minutes) * 60),
+            quota_history: downsample(&observations, stale_seconds),
             quota_pools,
-            members: member_summaries(&tx, member.id, reveal, ts - range.seconds(), ts)?,
+            members: member_summaries(
+                &tx,
+                member.id,
+                reveal,
+                window.first_bucket,
+                window.last_bucket,
+                window.pool,
+            )?,
         };
         tx.commit()?;
         Ok(Json(response))
@@ -202,12 +226,11 @@ pub(crate) async fn me(
     app.web(&session, false, move |db, member| {
         let tx = db.conn.unchecked_transaction()?;
         register_pricing(&tx, pricing.blocking_read().clone())?;
-        let range = read_range(query)?;
-        let ts = now();
-        let start = ts - range.seconds();
-        let bindings = params![member.id, start, ts];
-        let trend = trend(&tx, member.id, range, start, ts)?;
-        let member_filter = "WHERE u.member_id = ?1 AND u.bucket_start BETWEEN ?2 AND ?3";
+        let config = settings(&tx)?;
+        let mut window = cycles::window(&tx, read_range(query)?, now(), i64::from(config.probe_stale_minutes) * 60)?;
+        let trend = trend(&tx, member.id, &mut window, &config)?;
+        let bindings = params![member.id, window.first_bucket, window.last_bucket, window.pool];
+        let member_filter = "WHERE u.member_id = ?1 AND u.bucket_start BETWEEN ?2 AND ?3 AND (?4 IS NULL OR pool(u.model) = ?4)";
         let filter = format!("{member_filter} AND {FAMILY_SOURCE}");
         let overall = tx.query_row(
             &format!("SELECT {SUMS} FROM usage_buckets u {filter}"), bindings, |row| totals(row, 0),
@@ -237,7 +260,7 @@ pub(crate) async fn me(
         ))?.query_map(bindings, |r| Ok(TimeSeriesPoint { bucket_start: r.get(0)?, totals: totals(r, 1)? }))?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        Ok(Json(DashboardMeResponse { trend: Some(trend), range, totals: overall, by_source, by_model, pilot_by_model, by_device, time_series }))
+        Ok(Json(DashboardMeResponse { trend: Some(trend), range: window.range, cycle: window.cycle, totals: overall, by_source, by_model, pilot_by_model, by_device, time_series }))
     }).await
 }
 
@@ -273,11 +296,23 @@ pub(crate) async fn install_guide(
 fn trend(
     conn: &Connection,
     viewer_id: i64,
-    range: TimeRange,
-    start: i64,
-    end: i64,
+    window: &mut cycles::Window,
+    config: &protocol::GlobalSettings,
 ) -> rusqlite::Result<DashboardTrend> {
-    let config = settings(conn)?;
+    let cycles::Window {
+        range,
+        pool,
+        first_bucket,
+        last_bucket,
+        start,
+        end,
+        ..
+    } = *window;
+    let end = if window.cycle.is_some() && first_bucket <= last_bucket {
+        end.max(start + 1)
+    } else {
+        end
+    };
     let reveal = config.visibility_mode == VisibilityMode::Transparent;
     let base_seconds = match range {
         TimeRange::Hours5 => 300,
@@ -289,30 +324,42 @@ fn trend(
     let usage = conn
         .prepare(&format!(
             "SELECT pool(u.model),
-             ?2 + (MIN(u.bucket_start,?3-1)-?2)/?4*?4,
+             ?7 + (MAX(?7, MIN(u.bucket_start, ?8 - 1)) - ?7) / ?4 * ?4,
              CASE WHEN m.id=?1 OR ?5 THEN m.id END,
              CASE WHEN m.id=?1 OR ?5 THEN m.name END,
              m.id=?1, CASE WHEN m.id=?1 THEN canonical_model(u.model) END, {SUMS}
              FROM usage_buckets u JOIN members m ON m.id=u.member_id
-             WHERE {filter} AND pool(u.model) IS NOT NULL
+             WHERE {filter} AND pool(u.model) IS NOT NULL AND (?6 IS NULL OR pool(u.model) = ?6)
              GROUP BY 1,2,3,4,5,6 {NONEMPTY} ORDER BY 1,2,5 DESC,3,6"
         ))?
-        .query_map(params![viewer_id, start, end, base_seconds, reveal], |r| {
-            Ok(PoolUsage {
-                pool: r.get(0)?,
-                at: r.get(1)?,
-                member_id: r.get(2)?,
-                member_name: r.get(3)?,
-                is_self: r.get(4)?,
-                model: r.get(5)?,
-                amount: totals(r, 6)?.into(),
-            })
-        })?
+        .query_map(
+            params![
+                viewer_id,
+                first_bucket,
+                last_bucket,
+                base_seconds,
+                reveal,
+                pool,
+                start,
+                end
+            ],
+            |r| {
+                Ok(PoolUsage {
+                    pool: r.get(0)?,
+                    at: r.get(1)?,
+                    member_id: r.get(2)?,
+                    member_name: r.get(3)?,
+                    is_self: r.get(4)?,
+                    model: r.get(5)?,
+                    amount: totals(r, 6)?.into(),
+                })
+            },
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let unassigned = conn
         .query_row(
             &format!("SELECT {SUMS} FROM usage_buckets u WHERE {filter} AND pool(u.model) IS NULL"),
-            params![viewer_id, start, end],
+            params![viewer_id, first_bucket, last_bucket],
             |r| totals(r, 0),
         )?
         .into();
@@ -326,7 +373,11 @@ fn trend(
         stale_seconds: config.probe_stale_minutes * 60,
         usage,
         unassigned,
-        history: history(conn, start, end)?,
+        history: if window.cycle.is_some() {
+            std::mem::take(&mut window.history)
+        } else {
+            history(conn, start, end, pool, true)?
+        },
     })
 }
 
@@ -334,19 +385,24 @@ fn history(
     conn: &Connection,
     start: i64,
     end: i64,
+    selected: Option<&str>,
+    baseline: bool,
 ) -> rusqlite::Result<Vec<protocol::Observation>> {
     let mut statement = conn.prepare(
         "SELECT captured_at,pool_name,remaining_5h_pct,reset_5h_at,remaining_7d_pct,reset_7d_at
          FROM quota_snapshots
          WHERE pool_name = ?1 AND captured_at BETWEEN COALESCE(
-             (SELECT MAX(captured_at) FROM quota_snapshots WHERE pool_name = ?1 AND captured_at < ?2), ?2
+             (SELECT MAX(captured_at) FROM quota_snapshots WHERE ?4 AND pool_name = ?1 AND captured_at < ?2), ?2
          ) AND ?3
          ORDER BY captured_at DESC, id DESC",
     )?;
     let mut result = Vec::new();
     for pool in ["Gemini", "Claude & GPT"] {
+        if selected.is_some_and(|name| pool != name) {
+            continue;
+        }
         let mut rows = statement
-            .query_map(params![pool, start, end], |r| {
+            .query_map(params![pool, start, end, baseline], |r| {
                 Ok(protocol::Observation {
                     at: r.get(0)?,
                     snapshot: QuotaPoolSnapshot {

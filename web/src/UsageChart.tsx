@@ -5,7 +5,7 @@ import { BarChart, LineChart } from 'echarts/charts'
 import { SVGRenderer } from 'echarts/renderers'
 import type { ResolvedTheme } from './theme'
 import { themeSeriesColors, windows, type Charts, type Dimension, type Legend, type Metric, type View } from './TrendsPanel'
-import { reduceLine } from './trends'
+import { axisTime, reduceLine } from './trends'
 
 use([GridComponent, BarChart, LineChart, SVGRenderer])
 
@@ -43,13 +43,7 @@ function options(
   const lineColors = themeSeriesColors[theme]
   const span = right - left
   const unit = metric === 'usd' ? 'USD' : metric === 'tokens' ? 'Token' : '次'
-  const x = (i: number) => start + width * (i + 0.5)
-  const time = new Intl.DateTimeFormat(
-    'zh-CN',
-    span >= 86400
-      ? { month: 'numeric', day: 'numeric', hour: '2-digit', hour12: false }
-      : { hour: '2-digit', minute: '2-digit', hour12: false },
-  )
+  const time = axisTime(span)
   return {
     animation: false,
     grid: charts.map((_, i) => ({
@@ -65,11 +59,11 @@ function options(
       containShape: false,
       min: start + left,
       max: start + right,
-      interval: span / (pixels < 450 ? 3 : 6),
+      interval: Math.max(1, span / (pixels < 450 ? 3 : 6)),
       splitLine: { show: false },
       axisLine: { lineStyle: { color: palette.axis } },
       axisTick: { lineStyle: { color: palette.axis } },
-      axisLabel: { color: palette.label, hideOverlap: true, formatter: (v: number) => time.format(v * 1000) },
+      axisLabel: { color: palette.label, hideOverlap: true, formatter: time },
     })),
     yAxis: charts.flatMap((_, i) => [
       {
@@ -108,9 +102,9 @@ function options(
           yAxisIndex: i * 2,
           stack: 'usage-' + i,
           silent: true,
-          barWidth: Math.max(1, ((pixels * width) / span) * 0.76),
+          barWidth: Math.max(1, pixels * Math.min(1, width / span) * 0.76),
           itemStyle: { color: b.color, opacity: 0.83 },
-          data: bins.map((bin, k) => [x(k), bin[dimension].get(b.key)?.[metric] ?? null]),
+          data: bins.map((bin) => [bin.center, bin[dimension].get(b.key)?.[metric] ?? null]),
         }))
       const paths = lines.flatMap(({ line, usageLine, resets }, j) => {
         const w = windows[j]
@@ -193,12 +187,12 @@ export default function UsageChart(props: Props) {
       return Math.abs(a - b) || 0
     }
     function inspect(e: PointerEvent) {
-      const { left, right, width, index, setCursor, onHover } = latest.current
+      const { charts, start, left, right, width, index, setCursor, onHover } = latest.current
       const rect = el.getBoundingClientRect()
       const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / el.clientWidth))
       const offset = left + frac * (right - left)
-      const bucket = Math.floor(offset / width)
-      const snapped = (bucket + 0.5) * width
+      const bucket = Math.min(Math.floor(offset / width), Math.ceil(right / width) - 1)
+      const snapped = Math.max(left, Math.min(right, charts[0].bins[bucket].center - start))
       if (e.pointerType === 'touch') setCursor(snapped, e.clientY)
       else {
         onHover({ x: frac, y: e.clientY - rect.top })
@@ -248,13 +242,13 @@ export default function UsageChart(props: Props) {
       el.onpointerdown = el.onpointermove = el.onpointerup = el.onpointercancel = el.onpointerleave = null
     }
   }, [])
-  const position = ((index + 0.5) * width - left) / (right - left)
+  const position = (charts[0].bins[index].center - start - left) / (right - left)
   return (
     <>
       <div className="chart-host" ref={node} aria-hidden="true" />
       <div className="plot-surface" ref={surface} style={{ right: margin }}>
-        {[72, 322].map((top) => (
-          <i key={top} style={{ top, left: Math.min(100, Math.max(0, position * 100)) + '%' }} />
+        {charts.map(({ name }, i) => (
+          <i key={name} style={{ top: 72 + 250 * i, left: Math.min(100, Math.max(0, position * 100)) + '%' }} />
         ))}
       </div>
     </>

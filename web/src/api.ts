@@ -1,5 +1,6 @@
 // Wire shapes from crates/protocol/src/{dashboard,ingest,members}.rs.
 export type Range = '5h' | '7d' | '30d'
+export type Pool = 'gemini' | 'claude'
 export type Role = 'admin' | 'member'
 export type Visibility = 'transparent' | 'anonymous_others'
 export type Os = 'macos' | 'linux' | 'windows'
@@ -41,13 +42,29 @@ export type PoolCapacityEstimate = {
   models: ModelCapacityEstimate[]
   residual?: CapacityResidual
 }
+export type QuotaCycle = {
+  start: number | null
+  end: number | null
+  previous: number | null
+  next: number | null
+  current: boolean
+  incomplete: boolean
+  used_pct: number | null
+  refills: { at: number; added_pct: number }[]
+}
 export type Summary = {
+  cycle?: QuotaCycle
   range: Range
   visibility_mode: Visibility
   probe_status: { stale: boolean; device_id: string | null; last_seen_at: number | null; stale_after_minutes: number }
   quota_history?: Trend['history']
   quota_pools: {
     capacity_estimate?: PoolCapacityEstimate
+    mixed_5h_usd?: number
+    used_5h_pct?: number
+    used_7d_pct?: number
+    refills_5h?: QuotaCycle['refills']
+    refills_7d?: QuotaCycle['refills']
     pool_name: string
     captured_at: number
     source_device_id: string | null
@@ -80,6 +97,7 @@ export type Trend = {
   unassigned: Amount
 }
 export type Details = {
+  cycle?: QuotaCycle
   trend?: Trend
   range: Range
   totals: Usage
@@ -201,6 +219,12 @@ async function health(signal: AbortSignal): Promise<Health> {
   return result
 }
 
+function dashboardQuery(range: Range, pool: Pool, cycle?: number) {
+  const query = new URLSearchParams({ range, pool })
+  if (range !== '30d' && cycle !== undefined) query.set('cycle', String(cycle))
+  return query
+}
+
 export const api = {
   health,
   login: (credentials: LoginRequest) => request<{ member: Member }>('/auth/login', 'POST', credentials),
@@ -211,8 +235,10 @@ export const api = {
   rotateMyIngestToken: () => request<RotateIngestTokenResponse>('/account/rotate-ingest-token', 'POST'),
   viewer: () => request<Member>('/auth/me'),
   logout: () => request<void>('/auth/logout', 'POST'),
-  summary: (range: Range, signal: AbortSignal) => request<Summary>(`/dashboard/summary?range=${range}`, 'GET', undefined, signal),
-  details: (range: Range, signal: AbortSignal) => request<Details>(`/dashboard/me?range=${range}`, 'GET', undefined, signal),
+  summary: (range: Range, signal: AbortSignal, pool: Pool = 'gemini', cycle?: number) =>
+    request<Summary>(`/dashboard/summary?${dashboardQuery(range, pool, cycle)}`, 'GET', undefined, signal),
+  details: (range: Range, signal: AbortSignal, pool: Pool = 'gemini', cycle?: number) =>
+    request<Details>(`/dashboard/me?${dashboardQuery(range, pool, cycle)}`, 'GET', undefined, signal),
   guide: (signal: AbortSignal) => request<Guide>('/dashboard/install-guide', 'GET', undefined, signal),
   members: (signal: AbortSignal) => request<AdminMember[]>('/admin/members', 'GET', undefined, signal),
   adminDevices: (signal: AbortSignal) => request<Device[]>('/admin/devices', 'GET', undefined, signal),

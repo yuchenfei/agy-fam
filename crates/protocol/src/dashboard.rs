@@ -56,6 +56,16 @@ pub struct QuotaPoolView {
     pub source_device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity_estimate: Option<PoolCapacityEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_5h_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_5h_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_7d_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refills_5h: Vec<QuotaRefill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refills_7d: Vec<QuotaRefill>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,8 +149,28 @@ pub struct MemberUsageSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaRefill {
+    pub at: i64,
+    pub added_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaCycle {
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    pub previous: Option<i64>,
+    pub next: Option<i64>,
+    pub current: bool,
+    pub incomplete: bool,
+    pub used_pct: Option<f64>,
+    pub refills: Vec<QuotaRefill>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSummaryResponse {
     pub range: TimeRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<QuotaCycle>,
     pub visibility_mode: VisibilityMode,
     pub probe_status: ProbeStatus,
     pub quota_pools: Vec<QuotaPoolView>,
@@ -178,6 +208,8 @@ pub struct TimeSeriesPoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardMeResponse {
     pub range: TimeRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<QuotaCycle>,
     pub totals: UsageTotals,
     pub by_source: Vec<SourceBreakdown>,
     pub by_model: Vec<ModelBreakdown>,
@@ -196,9 +228,27 @@ pub struct InstallGuideResponse {
     pub linux_command: String,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DashboardPool {
+    Gemini,
+    Claude,
+}
+
+impl DashboardPool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gemini => "Gemini",
+            Self::Claude => "Claude & GPT",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct RangeQuery {
     pub range: Option<TimeRange>,
+    pub pool: Option<DashboardPool>,
+    pub cycle: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

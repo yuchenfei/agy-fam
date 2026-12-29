@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
 const vite = await createServer({
@@ -8,7 +10,125 @@ const vite = await createServer({
   server: { middlewareMode: true, ws: false, watch: null },
 })
 after(() => vite.close())
-const { restore, fit, automatic, aggregate, sum, quota, reduceLine } = await vite.ssrLoadModule('/src/trends.ts')
+const { restore, fit, automatic, aggregate, sum, quota, reduceLine, axisTime } = await vite.ssrLoadModule('/src/trends.ts')
+
+const { Trends } = await vite.ssrLoadModule('/src/TrendsPanel.tsx')
+const render = (props) => renderToStaticMarkup(createElement(Trends, props))
+const trend = {
+  viewer_id: 1, visibility_mode: 'transparent', start: 0, end: 18000,
+  base_seconds: 300, sample_seconds: 360, stale_seconds: 1800,
+  usage: [], history: [], unassigned: { tokens: 0, requests: 0, usd: 0, partial: false },
+}
+
+test('a selected pool limits the plot, member legend and readings even on the 30-day view', () => {
+  const data = {
+    ...trend, end: 2592000, base_seconds: 21600,
+    usage: [
+      { at: 2591900, pool: 'Gemini', member_id: 2, is_self: false, member_name: '成员乙', model: null,
+        amount: { tokens: 100, requests: 1, usd: null, partial: false } },
+      { at: 2591900, pool: 'Claude & GPT', member_id: 1, is_self: true, member_name: '成员甲', model: 'gpt-test',
+        amount: { tokens: 120, requests: 1, usd: 1.25, partial: false } },
+    ],
+  }
+  const markup = render({ data, range: '30d', pool: 'Claude & GPT' })
+  assert.match(markup, /Claude &amp; GPT 合计 <span[^>]+>\$1\.25/)
+  assert.doesNotMatch(markup, /Gemini|成员乙|缺价用量/)
+  assert.match(markup, /每柱 1 天/)
+})
+
+const cycle = {
+  start: null, end: null, current: true, previous: 9000, next: null,
+  incomplete: false, used_pct: null, refills: [],
+}
+
+test('an idle cycle has no fabricated time window or chart navigation', () => {
+  const html = render({ pool: 'Gemini', range: '5h', cycle, data: { ...trend, start: 18000 } })
+  assert.match(html, /暂无.*趋势/)
+  assert.doesNotMatch(html, /视窗开始|上一柱|NaN/)
+})
+
+test('a short live cycle reads through the last real second, not the next whole bucket or official deadline', () => {
+  const data = {
+    ...trend, end: 72, stale_seconds: 180,
+    history: [{ pool_name: 'Gemini', at: 60, remaining_5h_pct: 80, remaining_7d_pct: 40,
+      reset_5h_at: 18000, reset_7d_at: 604800 }],
+  }
+  const html = render({ data, pool: 'Gemini', range: '5h', cycle: { ...cycle, start: 0, end: 18000, used_pct: 20 } })
+  const end = new Date(72000).toLocaleString('zh-CN', { hour12: false })
+  assert.ok(html.includes(` – ${end} · 1 分 12 秒 · 等效费用 USD`))
+  assert.match(html, /5h 80%/)
+  assert.doesNotMatch(html, /过期/)
+})
+
+test('the partial last bar is centred inside the cycle, aligned with the quota point', () => {
+  const bars = aggregate([], 100, 420, 300)
+  assert.deepEqual(bars.map((bin) => bin.center), [250, 410])
+  assert.deepEqual(quota([], 100, 420, 300, 360).usageLine, [[250, null], [410, null]])
+})
+
+test('short cycles keep both zoom handles at the real bounds until at least six columns fit', () => {
+  const html = render({ pool: 'Gemini', range: '7d', data: { ...trend, base_seconds: 3600 } })
+  const handles = html.match(/<input[^>]+type="range"[^>]*>/g)
+  assert.equal(handles.length, 2)
+  for (const handle of handles) {
+    assert.match(handle, /disabled=""/)
+    assert.match(handle, /max="18000"/)
+  }
+  assert.match(html, /<button disabled="">放大/)
+})
+
+test('current and historical plots offer a time-stamped jump for each refill in the selected cycle', () => {
+  const refills = [{ at: 1080, added_pct: 64.5 }, { at: 17990, added_pct: 20 }]
+  for (const current of [false, true]) {
+    const html = render({
+      pool: 'Gemini', range: '5h', data: current ? { ...trend, end: 17995 } : trend,
+      cycle: { ...cycle, start: 0, end: 18000, current, refills, used_pct: 120 },
+    })
+    assert.equal(html.match(/<button[^>]+aria-label="查看补满后/g)?.length, 2)
+    const time = new Date(1080000).toLocaleString('zh-CN', { hour12: false })
+    assert.ok(html.includes(`查看补满后 ${time} · +64.5%`))
+    assert.match(html, /补满后 [^"]+ · \+20%/)
+  }
+})
+
+test('only the selected quota duration labels the confirmed refill in the chart readout', () => {
+  const history = [
+    { pool_name: 'Gemini', at: 120, remaining_5h_pct: 40, reset_5h_at: 18000, remaining_7d_pct: 40, reset_7d_at: 604800 },
+    { pool_name: 'Gemini', at: 480, remaining_5h_pct: 100, reset_5h_at: 18000, remaining_7d_pct: 100, reset_7d_at: 604800 },
+  ]
+  for (const [range, other, end, base_seconds] of [['5h', '7d', 18000, 300], ['7d', '5h', 604800, 3600]]) {
+    const html = render({
+      pool: 'Gemini', range, data: { ...trend, end: 500, history, base_seconds },
+      cycle: { ...cycle, start: 0, end, refills: [{ at: 480, added_pct: 60 }] },
+    })
+    assert.match(html, new RegExp(`${range} 100%[^<]* · 补满`))
+    assert.doesNotMatch(html, new RegExp(`${other} 100%[^<]* · 补满`))
+  }
+})
+
+test('refill jumps explain why a bar spanning a refill still reports its whole bucket', () => {
+  const html = render({
+    pool: 'Gemini', range: '5h', data: trend,
+    cycle: { ...cycle, start: 0, end: 18000, refills: [{ at: 880, added_pct: 40 }] },
+  })
+  assert.match(html, /跨补满的柱按整柱统计/)
+})
+
+test('a sub-minute zoom shows seconds on the time axis', () => {
+  const label = axisTime(30)
+  assert.match(label(10), /:10$/)
+  assert.match(label(15), /:15$/)
+})
+
+test('a refill in the final seconds keeps the crossing bar visible with its original bucket total', () => {
+  const amount = { tokens: 15, requests: 1, usd: 0.5, partial: false }
+  const usage = [{ at: 300, member_id: 1, is_self: true, model: 'test', pool: 'Gemini', amount }]
+  const [first, last] = aggregate(usage, 0, 600, 300, 590)
+  assert.equal(first.center, 150)
+  assert.equal(last.center, 595)
+  assert.equal(last.at, 300)
+  assert.deepEqual(last.total, amount)
+})
 
 const hour = 3600,
   day = 24 * hour
@@ -64,6 +184,25 @@ test('every width conserves both dimensions, with anchored boundaries and inclus
 })
 
 const point = (at, value, reset = null) => ({ at, value, reset })
+test('a confirmed same-deadline refill leaves consumption unobserved only across its jump', () => {
+  const samples = [point(0, 60, 18000), point(300, 40, 18000), point(600, 100, 18000),
+    point(900, 93, 18000), point(1200, 93.4, 18000)]
+  const refills = [{ at: 600, added_pct: 60 }]
+  const fine = quota(samples, 0, 1200, 300, 300, 750, refills)
+  assert.deepEqual(fine.usageLine, [[150, 20], [450, null], [750, 7], [1050, 0]])
+  assert.deepEqual(fine.bins.map((bin) => bin.covered), [300, 0, 300, 300])
+  const coarse = quota(samples, 0, 1200, 1200, 300, 750, refills)
+  assert.equal(coarse.bins[0].used, 27)
+  assert.equal(coarse.bins[0].covered, 900)
+  assert.equal(coarse.bins[0].reset, false)
+})
+
+test('at a column boundary the refill label follows the event while the preceding jump stays unobserved', () => {
+  const q = quota([point(0, 40, 18000), point(300, 100, 18000), point(600, 90, 18000)],
+    0, 600, 300, 300, 750, [{ at: 300, added_pct: 60 }])
+  assert.deepEqual(q.bins.map(({ used, refill }) => [used, refill]), [[null, false], [10, true]])
+})
+
 test('six-minute probe drops yield twelve consecutive five-point buckets', () => {
   const samples = Array.from({ length: 11 }, (_, i) => point(i * 360, 100 - i * 6))
   const { bins } = quota(samples, 0, 3600, 300, 360)

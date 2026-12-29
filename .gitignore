@@ -14,6 +14,7 @@ web/.vite/
 /.agents/
 
 # Local runtime data & secrets
+/.local/
 /data/
 *.db
 *.db-wal

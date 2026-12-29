@@ -91,3 +91,35 @@ test('rate limiting displays the delay from Retry-After', async (t) => {
     return true
   })
 })
+
+test('dashboard defaults to the current Gemini cycle on both pages', async (t) => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(url)
+    return Response.json({})
+  })
+  const { signal } = new AbortController()
+  await api.summary('5h', signal)
+  await api.details('7d', signal)
+  assert.deepEqual(requests, ['/api/v1/dashboard/summary?range=5h&pool=gemini', '/api/v1/dashboard/me?range=7d&pool=gemini'])
+})
+
+test('dashboard requests the same Claude cycle by official end on both pages', async (t) => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(url)
+    return Response.json({})
+  })
+  const { signal } = new AbortController()
+  await api.summary('7d', signal, 'claude', 1700604800)
+  await api.details('7d', signal, 'claude', 1700604800)
+  assert.deepEqual(requests, [
+    '/api/v1/dashboard/summary?range=7d&pool=claude&cycle=1700604800',
+    '/api/v1/dashboard/me?range=7d&pool=claude&cycle=1700604800',
+  ])
+})
+
+test('dashboard never pins a 30 day range to a cycle', async (t) => {
+  expectRequest(t, 'GET', '/dashboard/me?range=30d&pool=claude')
+  await api.details('30d', new AbortController().signal, 'claude', 1700604800)
+})

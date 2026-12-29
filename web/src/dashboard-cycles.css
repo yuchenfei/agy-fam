@@ -1,0 +1,29 @@
+.dashboard-filters, .cycle-actions, .cycle-usage, .cycle-summary ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .8rem;
+}
+.dashboard-filters select { width: auto; }
+.cycle-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .55rem 1rem;
+  border-inline-start: .25rem solid var(--accent);
+}
+.cycle-summary > :not(h2, .cycle-actions) { grid-column: 1 / -1; }
+.cycle-summary .status { justify-self: start; }
+.cycle-summary time { white-space: nowrap; }
+.cycle-summary ul { font-size: .9rem; color: var(--muted); }
+.cycle-summary li { padding: .2rem .55rem; background: var(--subtle); border-radius: .4rem; }
+.cycle-usage strong { color: var(--accent); }
+
+@media (max-width: 42rem) {
+  .dashboard-filters, .dashboard-filters select, .dashboard-filters .range { width: 100%; }
+  .dashboard-filters label, .cycle-actions button { flex: auto; text-align: center; }
+  .dashboard-filters .range span { padding-inline: .25rem; }
+  .cycle-summary { grid-template-columns: minmax(0, 1fr); }
+  .cycle-actions { gap: .4rem; }
+  .cycle-actions button { min-height: 44px; padding-inline: .4rem; }
+}

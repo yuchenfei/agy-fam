@@ -1,4 +1,4 @@
-import type { Amount, Range, Trend } from './api'
+import type { Amount, QuotaCycle, Range, Trend } from './api'
 
 const hour = 3600,
   day = 24 * hour
@@ -11,6 +11,16 @@ const thresholds = {
   '5h': [hour, 3 * hour],
   '7d': [day, 2 * day, 4 * day],
   '30d': [7 * day, 15 * day],
+}
+
+export function axisTime(span: number) {
+  const format = new Intl.DateTimeFormat(
+    'zh-CN',
+    span >= day
+      ? { month: 'numeric', day: 'numeric', hour: '2-digit', hour12: false }
+      : { hour: '2-digit', minute: '2-digit', second: span < 360 ? '2-digit' : undefined, hour12: false },
+  )
+  return (seconds: number) => format.format(seconds * 1000)
 }
 
 export function automatic(range: Range, duration: number) {
@@ -62,12 +72,19 @@ function index(at: number, start: number, width: number, count: number) {
   return Math.min(count - 1, Math.max(0, Math.floor((at - start) / width)))
 }
 
-export function aggregate(rows: Row[], start: number, end: number, width: number) {
-  const bins = Array.from({ length: Math.ceil((end - start) / width) }, (_, i) => ({
-    at: start + i * width,
-    members: new Map<string, Amount>(),
-    models: new Map<string, Amount>(),
-  }))
+export function aggregate(rows: Row[], start: number, end: number, width: number, refillAt = start) {
+  const bins = Array.from({ length: Math.ceil((end - start) / width) }, (_, i) => {
+    const at = start + i * width
+    const until = Math.min(at + width, end)
+    // A refill can clip the first visible bar, but the source bucket cannot be split.
+    const visibleStart = at < refillAt && refillAt < until ? refillAt : at
+    return {
+      at,
+      center: (visibleStart + until) / 2,
+      members: new Map<string, Amount>(),
+      models: new Map<string, Amount>(),
+    }
+  })
   for (const row of rows) {
     if (row.at < start || row.at > end) continue
     const bin = bins[index(row.at, start, width, bins.length)]
@@ -85,17 +102,24 @@ export function quota(
   width: number,
   period: number,
   gapLimit = period * 2.5,
+  refills: QuotaCycle['refills'] = [],
 ) {
+  const refillTimes = new Set(refills.map(({ at }) => at))
   const bins = Array.from({ length: Math.ceil((end - start) / width) }, () => ({
     first: Infinity,
     last: -Infinity,
     used: null as number | null,
     covered: 0,
     reset: false,
+    refill: false,
+    refillJump: false,
     gap: false,
     sample: undefined as Sample | undefined,
   }))
   const locate = (t: number) => index(t, start, width, bins.length)
+  for (const at of refillTimes) {
+    if (bins.length && at >= start && at <= end) bins[locate(at)].refill = true
+  }
   samples = [...new Map(samples.map((s) => [s.at, s])).values()].sort((a, b) => a.at - b.at)
   const resets = new Set<number>()
   const line: [number, number | null][] = []
@@ -110,6 +134,7 @@ export function quota(
     const sameWindow = a.reset !== null && b.reset !== null && a.reset === b.reset
     const reset =
       resetAt !== null || (!sameWindow && a.value !== null && b.value !== null && b.value - a.value > 5)
+    const refill = refillTimes.has(b.at)
     const gap = dt > gapLimit || a.value === null || b.value === null
     if (reset && (resetAt ?? b.at) >= start && (resetAt ?? b.at) <= end) {
       resets.add(b.at)
@@ -120,8 +145,9 @@ export function quota(
       const left = start + i * width
       const overlap = Math.min(end, b.at, left + width) - Math.max(a.at, left)
       if (overlap <= 0) continue
+      if (refill) bins[i].refillJump = true
       if (gap) bins[i].gap = true
-      if (gap || reset || a.value === null || b.value === null) continue
+      if (gap || reset || refill || a.value === null || b.value === null) continue
       bins[i].first = Math.min(bins[i].first, Math.max(left, a.at))
       bins[i].last = Math.min(end, left + width, b.at)
       bins[i].covered += overlap

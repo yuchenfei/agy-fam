@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { CredentialSetup, Login, signIn } from './auth'
-import { api, ApiError, type Member, type Range } from './api'
-import { MyDetails, Overview } from './dashboard'
+import { api, ApiError, type Member } from './api'
+import { DashboardFilters, MyDetails, Overview, type Selection } from './dashboard'
 import { Install } from './devices'
 import { SettingsPage } from './settings'
 import { useTheme } from './theme'
@@ -10,14 +10,13 @@ import { ThemeSwitch } from './ThemeSwitch'
 import { message, roleLabel } from './ui'
 import { UpdateBanner, watchForeground } from './UpdateBanner'
 import './styles.css'
+import './trend-refills.css'
+import './dashboard-cycles.css'
 
 const pages = [
   { href: '/', label: '总览' }, { href: '/me', label: '我的明细' },
   { href: '/install', label: '接入设备' }, { href: '/settings', label: '设置' },
 ] as const
-const ranges: { value: Range; label: string }[] = [
-  { value: '5h', label: '近 5 小时' }, { value: '7d', label: '近 7 天' }, { value: '30d', label: '近 30 天' },
-]
 
 function Dashboard({ version }: { version?: string }) {
   const [viewer, setViewer] = useState<Member | null>()
@@ -25,7 +24,8 @@ function Dashboard({ version }: { version?: string }) {
   const [logoutError, setLogoutError] = useState('')
   const [loggingOut, setLoggingOut] = useState(false)
   const [path, setPath] = useState(window.location.pathname)
-  const [range, setRange] = useState<Range>('5h')
+  const [selection, setSelection] = useState<Selection>({ range: '5h', pool: 'gemini' })
+  const selectCycle = useCallback((cycleEnd?: number) => setSelection(prev => ({ ...prev, cycleEnd })), [])
   useEffect(() => {
     const token = new URLSearchParams(window.location.search).get('token')
     const session = token ? signIn({ token }) : api.viewer()
@@ -97,12 +97,10 @@ function Dashboard({ version }: { version?: string }) {
     {logoutError && <p className="workspace form-error" role="alert">{logoutError}</p>}
     {settingUp ? <CredentialSetup member={viewer} completed={completeSetup} expired={expired} /> : <main className="workspace">
       <div className="page-heading"><h1>{page.label}</h1>
-        {(page.href === '/' || page.href === '/me') && <fieldset className="range"><legend className="sr-only">用量统计范围</legend>
-          {ranges.map(({ value, label }) => <label key={value}><input type="radio" name="range" checked={range === value} onChange={() => setRange(value)} /><span>{label}</span></label>)}
-        </fieldset>}
+        {(page.href === '/' || page.href === '/me') && <DashboardFilters {...selection} change={setSelection} />}
       </div>
-      {page.href === '/' && <Overview range={range} expired={expired} />}
-      {page.href === '/me' && <MyDetails key={viewer.id} viewerId={viewer.id} range={range} expired={expired} />}
+      {page.href === '/' && <Overview key={viewer.id} viewerId={viewer.id} {...selection} selectCycle={selectCycle} expired={expired} />}
+      {page.href === '/me' && <MyDetails key={viewer.id} viewerId={viewer.id} {...selection} selectCycle={selectCycle} expired={expired} />}
       {page.href === '/install' && <Install expired={expired} />}
       {page.href === '/settings' && <SettingsPage viewer={viewer} updated={updateViewer} expired={expired} version={version} />}
     </main>}

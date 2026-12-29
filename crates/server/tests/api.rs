@@ -1927,3 +1927,9 @@ async fn capacity_residual_is_admin_only_in_both_visibility_modes() {
         }
     }
 }
+
+#[path = "cases/capacity.rs"]
+mod capacity_cases;
+
+#[path = "cases/cycles.rs"]
+mod cycle_cases;

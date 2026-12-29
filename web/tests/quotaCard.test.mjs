@@ -16,6 +16,12 @@ test('pace handles both sides of the inclusive one-point tolerance and unavailab
   for (const now of [-1, short + 1]) assert.equal(computePace(10, short, short, now), null)
 })
 
+test('pace restarts at the most recent refill without moving the official deadline', () => {
+  const refills = [{ at: 3000, added_pct: 60 }, { at: 12000, added_pct: 25 }]
+  assert.deepEqual(computePace(30, short, short, 15000, refills), { expected: 50, diff: 20, label: '超前' })
+  assert.equal(computePace(100, short, short, 12000, refills).expected, 100)
+})
+
 test('cycle breaks distinguish reset crossings, gaps and large rebounds from jitter', () => {
   const breaks = p => isCycleBreak(point(0, 70), p, 600)
   assert.equal(breaks(point(600, 70.3, short + 300)), false)
@@ -55,6 +61,14 @@ test('ETA fits only the latest non-increasing run and projects from its last val
   assert.equal(computeQuotaEta(run, null, null, short, 3000, 900), null)
 })
 
+test('ETA waits for fresh evidence after a refill and anchors its fallback there', () => {
+  const eta = (points, now) => computeQuotaEta(points, 0, short, short, now, 1800, [{ at: 9000, added_pct: 50 }])
+  const before = [point(7200, 65), point(8100, 50)]
+  assert.equal(eta(before, 9050), null)
+  assert.equal(eta([...before, point(9600, 40)], 9600), null)
+  assert.deepEqual(eta([point(10500, 50)], 10500), { kind: 'early', seconds: 1500 })
+})
+
 test('ETA minimum span applies to regression and the cycle-start fallback', () => {
   for (const [seconds, min] of [[short, 1500], [week, 21600]]) {
     const eta = (at, start) => computeQuotaEta([point(at, 60, seconds)], start, seconds, seconds, at, 900)
@@ -64,6 +78,26 @@ test('ETA minimum span applies to regression and the cycle-start fallback', () =
     const points = [point(0, 100, seconds), point(min / 2, 80, seconds), point(min, 60, seconds)]
     assert.equal(computeQuotaEta(points, null, seconds, seconds, min, min).kind, 'early')
   }
+})
+
+test('a reported refill breaks the sparkline even when sampling hides the rebound', () => {
+  const rows = [6000, 8400, 9600, 13500].map(at => ({
+    pool_name: 'Gemini', at, remaining_5h_pct: 60, reset_5h_at: short,
+  }))
+  const chart = buildSparklineSeries(rows, 'Gemini', '5h', short, 15000, 5000, [{ at: 9000, added_pct: 40 }])
+  assert.deepEqual(chart.segments.map(s => s.map(p => p.at)), [[6000, 8400], [9600, 13500]])
+  assert.equal(hoverSample(chart, 50, 0).left, null)
+})
+
+test('hover uses the pace since each refill, including snapped points', () => {
+  const rows = [4500, 9000, 14400, 16200].map(at => ({
+    pool_name: 'Gemini', at, remaining_5h_pct: 60, reset_5h_at: short,
+  }))
+  const chart = buildSparklineSeries(rows, 'Gemini', '5h', short, short, 6000,
+    [{ at: 9000, added_pct: 40 }, { at: 14400, added_pct: 40 }])
+  assert.equal(hoverSample(chart, 25, 1).delta, -15)
+  assert.equal(hoverSample(chart, 50.5, 1).delta, -40)
+  assert.equal(hoverSample(chart, 90, 1).delta, 10)
 })
 
 test('hover follows steps, snaps to a lone point and leaves outages empty', () => {

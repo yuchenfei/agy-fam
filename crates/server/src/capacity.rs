@@ -1,8 +1,9 @@
-//! Family-wide equivalent capacity from settled weekly quota changes.
+//! Family-wide equivalent capacity from settled quota changes.
 use std::collections::BTreeMap;
 
 use protocol::{
-    CapacityResidual, ModelCapacityEstimate, PoolCapacityEstimate, QuotaPoolView, TimeRange,
+    bucket_floor, CapacityResidual, ModelCapacityEstimate, PoolCapacityEstimate, QuotaPoolView,
+    TimeRange,
 };
 use rusqlite::Connection;
 
@@ -28,8 +29,8 @@ pub(crate) fn populate(
 ) -> rusqlite::Result<()> {
     let start = now - TimeRange::Days30.seconds();
     let mut snapshots = conn.prepare(
-        "SELECT captured_at, remaining_7d_pct, reset_7d_at FROM quota_snapshots
-         WHERE pool_name = ?1 AND captured_at BETWEEN ?2 AND ?3 AND remaining_7d_pct IS NOT NULL
+        "SELECT captured_at, remaining_7d_pct, reset_7d_at, remaining_5h_pct, reset_5h_at
+         FROM quota_snapshots WHERE pool_name = ?1 AND captured_at BETWEEN ?2 AND ?3
          ORDER BY captured_at, id DESC",
     )?;
     let mut usage = conn.prepare(&format!(
@@ -46,16 +47,23 @@ pub(crate) fn populate(
             continue;
         }
         let args = rusqlite::params![name, start, now];
-        let mut snaps = snapshots
-            .query_map(args, |r| {
-                Ok(Snap {
-                    at: r.get(0)?,
-                    left: r.get(1)?,
-                    reset: r.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        snaps.dedup_by_key(|s| s.at);
+        let mut weekly = Vec::new();
+        let mut five_hour = Vec::new();
+        let mut rows = snapshots.query(args)?;
+        while let Some(row) = rows.next()? {
+            let at = row.get(0)?;
+            for (column, snaps) in [(1, &mut weekly), (3, &mut five_hour)] {
+                if let Some(left) = row.get(column)? {
+                    snaps.push(Snap {
+                        at,
+                        left,
+                        reset: row.get(column + 1)?,
+                    });
+                }
+            }
+        }
+        weekly.dedup_by_key(|s| s.at);
+        five_hour.dedup_by_key(|s| s.at);
         let buckets = usage
             .query_map(args, |r| {
                 Ok(Bucket {
@@ -65,9 +73,23 @@ pub(crate) fn populate(
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        view.capacity_estimate = Some(estimate(&snaps, &buckets, now, admin));
+        view.capacity_estimate = Some(estimate(&weekly, &buckets, now, admin));
+        view.mixed_5h_usd =
+            settled_samples(&five_hour, &buckets, now, TimeRange::Hours5).mixed_usd();
     }
     Ok(())
+}
+
+// Usage between probes can hide the full reading after a large refill.
+pub(crate) fn refill_candidate(before: f64, after: f64) -> bool {
+    let rise = after - before;
+    rise >= 20.0 || (after >= 99.0 && rise >= 5.0)
+}
+
+// A lone peak can be a replica. Require the next reading to stay at least
+// one point above the old level.
+pub(crate) fn is_refill(before: f64, after: f64, next: Option<f64>) -> bool {
+    refill_candidate(before, after) && next.is_some_and(|left| left - before >= 1.0)
 }
 
 fn glitch(a: &Snap, b: &Snap, c: &Snap) -> bool {
@@ -108,6 +130,7 @@ struct Samples<'a> {
     idle: f64,
     unpriced: bool,
     until: i64,
+    next_bucket: usize,
 }
 
 impl<'a> Samples<'a> {
@@ -115,15 +138,27 @@ impl<'a> Samples<'a> {
         if snaps.len() < 2 {
             return;
         }
-        let last = snaps.len() - 1;
-        let net = snaps[0].left - snaps[last].left;
+        // Only a trailing run of zeros confirms exhaustion. An isolated dip
+        // inside the sample must not truncate later usage.
+        let mut last = snaps.len() - 1;
+        while last > 0 && snaps[last].left == 0.0 && snaps[last - 1].left == 0.0 {
+            last -= 1;
+        }
+        let mut anchor = snaps[0];
+        // Adjacent segments can overlap by one five-minute bucket. Keep the
+        // next segment's lookback out of the exhausted tail, too.
+        let mut from = buckets
+            .partition_point(|b| b.at < anchor.at - 300)
+            .max(self.next_bucket);
+        if last + 1 < snaps.len() {
+            self.next_bucket = buckets.partition_point(|b| b.at < snaps[snaps.len() - 1].at);
+        }
+        let net = anchor.left - snaps[last].left;
         if net <= 0.01 {
             return;
         }
         self.net_drop += net;
         self.until = snaps[last].at;
-        let mut anchor = snaps[0];
-        let mut from = buckets.partition_point(|b| b.at < anchor.at - 300);
         for i in 1..=last {
             let s = snaps[i];
             let drop = anchor.left - s.left;
@@ -142,6 +177,7 @@ impl<'a> Samples<'a> {
             from = end;
             anchor = s;
         }
+        self.next_bucket = self.next_bucket.max(from);
     }
 
     fn episode(&mut self, drop: f64, buckets: &'a [Bucket]) {
@@ -173,6 +209,11 @@ impl<'a> Samples<'a> {
         if total == 0.0 && drop > 0.02 {
             self.idle += drop;
         }
+    }
+
+    fn mixed_usd(&self) -> Option<f64> {
+        (self.net_drop >= 3.0 && self.reported >= 1.0)
+            .then(|| self.reported / self.net_drop * 100.0)
     }
 
     fn fit(&mut self) -> f64 {
@@ -210,34 +251,104 @@ fn monthly(weekly: f64) -> f64 {
     weekly * 30.0 / 7.0
 }
 
-fn estimate(snaps: &[Snap], buckets: &[Bucket], now: i64, admin: bool) -> PoolCapacityEstimate {
-    let clean: Vec<_> = snaps
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| {
-            (i == 0 || i + 1 == snaps.len() || !glitch(&snaps[i - 1], s, &snaps[i + 1]))
-                .then_some(s)
-        })
-        .collect();
+fn settled_samples<'a>(
+    snaps: &[Snap],
+    buckets: &'a [Bucket],
+    now: i64,
+    window: TimeRange,
+) -> Samples<'a> {
     let mut samples = Samples::default();
     let cutoff = now - 80 * 60;
-    let mut cycles = clean
+    // Split before filtering dips: a real drop just before expiry can look
+    // like a replica glitch when the next reading is idle and full.
+    let mut deadline = None;
+    let mut idle = true;
+    let mut periods = snaps
         .chunk_by(|a, b| {
-            b.left - a.left <= 20.0
-                && !matches!((a.reset, b.reset), (Some(x), Some(y)) if x.abs_diff(y) > 300)
+            idle &= a.left == 100.0;
+            deadline = a.reset.or(deadline);
+            let expired = deadline.is_some_and(|end| end <= b.at);
+            let changed = matches!((deadline, b.reset), (Some(x), Some(y)) if x.abs_diff(y) > 300);
+            let gap = b.at - a.at;
+            // A full idle probe reports a rolling deadline. Allow one minute
+            // for CLI latency and rounding of this placeholder only.
+            let rolling = a
+                .reset
+                .is_some_and(|end| end.abs_diff(a.at + window.seconds()) <= 60);
+            let idle_start = idle
+                && (deadline.is_none() || rolling)
+                && b.left < 100.0
+                && b.reset.is_some_and(|end| {
+                    end > b.at && (a.at..=b.at).contains(&(end - window.seconds()))
+                });
+            if gap > 6 * 3600
+                || b.reset.is_some_and(|end| end <= b.at)
+                || (!idle_start && (expired || changed || gap >= window.seconds()))
+            {
+                deadline = None;
+                idle = true;
+                return false;
+            }
+            true
         })
         .peekable();
-    while let Some(mut cycle) = cycles.next() {
-        if cycles.peek().is_none() && buckets.last().is_some_and(|b| b.at > cutoff) {
+    while let Some(period) = periods.next() {
+        let clean: Vec<_> = period
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                (i == 0 || i + 1 == period.len() || !glitch(&period[i - 1], s, &period[i + 1]))
+                    .then_some(s)
+            })
+            .collect();
+        // Only the last idle probe is needed as the full baseline. Usage in
+        // earlier buckets can belong to a different cycle during a probe gap.
+        let Some(first_use) = clean.iter().position(|s| s.left < 100.0) else {
+            continue;
+        };
+        let mut start = first_use.saturating_sub(1);
+        if first_use > 0 {
+            if let Some(end) = clean[first_use].reset.filter(|&end| {
+                end > clean[first_use].at && end <= clean[first_use].at + window.seconds()
+            }) {
+                let first_bucket = bucket_floor(end - window.seconds(), 300);
+                samples.next_bucket = samples
+                    .next_bucket
+                    .max(buckets.partition_point(|b| b.at < first_bucket));
+            }
+        }
+        for i in start + 1..clean.len() {
+            if is_refill(
+                clean[i - 1].left,
+                clean[i].left,
+                clean.get(i + 1).map(|s| s.left),
+            ) {
+                samples.cycle(&clean[start..i], buckets);
+                start = i;
+            }
+        }
+        let mut cycle = &clean[start..];
+        // Don't let an unconfirmed final peak erase earlier settled usage.
+        if let [.., before, after] = cycle {
+            if refill_candidate(before.left, after.left) {
+                cycle = &cycle[..cycle.len() - 1];
+            }
+        }
+        if periods.peek().is_none() && buckets.last().is_some_and(|b| b.at > cutoff) {
             cycle = &cycle[..settled_len(cycle, cutoff)];
         }
         samples.cycle(cycle, buckets);
     }
 
+    samples
+}
+
+fn estimate(snaps: &[Snap], buckets: &[Bucket], now: i64, admin: bool) -> PoolCapacityEstimate {
+    let mut samples = settled_samples(snaps, buckets, now, TimeRange::Days7);
     let predicted = samples.fit();
     let drop = samples.net_drop;
-    let sufficient = drop >= 3.0 && samples.reported >= 1.0;
-    let weekly = sufficient.then(|| samples.reported / drop * 100.0);
+    let weekly = samples.mixed_usd();
+    let sufficient = weekly.is_some();
     let sole = samples.models.len() == 1;
     let mut models: Vec<_> = samples
         .models

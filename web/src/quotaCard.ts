@@ -1,25 +1,33 @@
-import type { Trend } from './api'
+import type { QuotaCycle, Trend } from './api'
 
 export const windows = { '5h': 5 * 3600, '7d': 7 * 86400 }
 export type WindowKey = keyof typeof windows
 export type Point = { at: number; left: number; reset: number | null }
 
-export function computePace(remaining: number | null, reset: number | null, seconds: number, now: number) {
+function paceStart(start: number, now: number, refills: QuotaCycle['refills']) {
+  return refills.reduce((latest, { at }) => at <= now && at > latest ? at : latest, start)
+}
+
+export function computePace(remaining: number | null, reset: number | null, seconds: number, now: number,
+  refills: QuotaCycle['refills'] = []) {
   if (remaining === null || reset === null || now < reset - seconds || now > reset) return null
-  const expected = (reset - now) / seconds * 100
+  const start = paceStart(reset - seconds, now, refills)
+  if (start >= reset) return null
+  const expected = (reset - now) / (reset - start) * 100
   const diff = expected - remaining
   return { expected, diff, label: diff > 1 ? '超前' : diff < -1 ? '富余' : '接近匀速' }
 }
 
-export function isCycleBreak(prev: Point, curr: Point, gap: number) {
+export function isCycleBreak(prev: Point, curr: Point, gap: number, refills: QuotaCycle['refills'] = []) {
   return curr.at - prev.at > gap ||
+    refills.some(({ at }) => prev.at < at && at <= curr.at) ||
     (prev.reset !== null && prev.at < prev.reset && curr.at >= prev.reset) ||
     (prev.reset !== null && curr.reset !== null && Math.abs(curr.reset - prev.reset) > 300) ||
     curr.left - prev.left > 5
 }
 
 export function buildSparklineSeries(history: Trend['history'], pool: string, key: WindowKey,
-  reset: number | null, now: number, gap: number) {
+  reset: number | null, now: number, gap: number, refills: QuotaCycle['refills'] = []) {
   const x1 = reset ?? now
   const x0 = x1 - windows[key]
   const segments: Point[][] = []
@@ -33,20 +41,21 @@ export function buildSparklineSeries(history: Trend['history'], pool: string, ke
     }
     const point = { at: row.at, left, reset: row[`reset_${key}_at`] }
     if (point.at >= x0) {
-      if (!prev || isCycleBreak(prev, point, gap)) segments.push([point])
+      if (!prev || isCycleBreak(prev, point, gap, refills)) segments.push([point])
       else if (prev.at < x0) segments.push([prev, point])
       else segments[segments.length - 1].push(point)
     }
     prev = point
   }
   const x = (at: number) => (at - x0) / windows[key] * 100
-  return { x0, x1, x, segments, nowX: Math.min(100, Math.max(0, x(now))) }
+  return { x0, x1, x, segments, refills, nowX: Math.min(100, Math.max(0, x(now))) }
 }
 
 export function computeQuotaEta(points: Point[], start: number | null, reset: number | null,
-  seconds: number, now: number, gap: number) {
+  seconds: number, now: number, gap: number, refills: QuotaCycle['refills'] = []) {
   if (reset === null || now >= reset) return null
-  const cycle = points.filter(p => p.at >= (start ?? reset - seconds) && p.at <= now &&
+  const since = paceStart(start ?? reset - seconds, now, refills)
+  const cycle = points.filter(p => p.at >= since && p.at <= now &&
     (p.reset === null || Math.abs(p.reset - reset) <= 300))
   const last = cycle.at(-1)
   if (!last) return null
@@ -64,8 +73,8 @@ export function computeQuotaEta(points: Point[], start: number | null, reset: nu
     const covariance = run.reduce((sum, p) => sum + (p.at - meanTime) * (p.left - meanLeft), 0)
     const variance = run.reduce((sum, p) => sum + (p.at - meanTime) ** 2, 0)
     slope = covariance / variance
-  } else if (start !== null && last.at - start >= minimum && last.left < 99.5) {
-    slope = (last.left - 100) / (last.at - start)
+  } else if ((start !== null || since > reset - seconds) && last.at - since >= minimum && last.left < 99.5) {
+    slope = (last.left - 100) / (last.at - since)
   } else return null
 
   if (slope >= 0 || last.at - last.left / slope >= reset) return { kind: 'enough' } as const
@@ -74,8 +83,12 @@ export function computeQuotaEta(points: Point[], start: number | null, reset: nu
 
 // Read the step at the pointer, snapping to isolated points and nearby gap edges.
 export function hoverSample(series: ReturnType<typeof buildSparklineSeries>, cursor: number, tolerance: number) {
-  const { x0, x1, x, segments } = series
+  const { x0, x1, x, segments, refills } = series
   const at = x0 + (x1 - x0) * cursor / 100
+  function sample(at: number, left: number, x: number) {
+    const pace = computePace(left, x1, x1 - x0, at, refills)
+    return { at, left, x, delta: left - (pace?.expected ?? 0) }
+  }
   let edge: Point | undefined
   for (const segment of segments) {
     const first = segment[0]
@@ -83,8 +96,7 @@ export function hoverSample(series: ReturnType<typeof buildSparklineSeries>, cur
     if (first.at <= at && at <= last.at) {
       let i = segment.length - 1
       while (segment[i].at > at) i--
-      const left = segment[i].left
-      return { at, left, x: cursor, delta: left + cursor - 100 }
+      return sample(at, segment[i].left, cursor)
     }
     const nearest = at < first.at ? first : last
     const distance = Math.abs(x(nearest.at) - cursor)
@@ -94,6 +106,5 @@ export function hoverSample(series: ReturnType<typeof buildSparklineSeries>, cur
     }
   }
   if (!edge) return { at, left: null, x: cursor, delta: null }
-  const position = x(edge.at)
-  return { at: edge.at, left: edge.left, x: position, delta: edge.left + position - 100 }
+  return sample(edge.at, edge.left, x(edge.at))
 }

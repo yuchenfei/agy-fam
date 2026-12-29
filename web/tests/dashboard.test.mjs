@@ -26,6 +26,7 @@ after(() => vite.close())
 
 const { Tokens, Cost } = await vite.ssrLoadModule('/src/ui.tsx')
 const { Overview, MyDetails } = await vite.ssrLoadModule('/src/dashboard.tsx')
+const { QuotaCards } = await vite.ssrLoadModule('/src/QuotaCards.tsx')
 const { resource } = await vite.ssrLoadModule('virtual:loaded-ui')
 const render = (component, props) => renderToStaticMarkup(createElement(component, props))
 
@@ -153,7 +154,111 @@ test('legacy summary without history renders both quota tracks and reports known
   assert.match(markup, /匀速应剩余/)
 })
 
-test('capacity starts collapsed and totals only pools with sufficient samples', () => {
+test('live quota shows Gemini first and keeps Claude & GPT balances visible in a closed disclosure', () => {
+  const pool = { captured_at: 300, reset_5h_at: null, reset_7d_at: null }
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: null, stale_after_minutes: 30 },
+    quota_pools: [
+      { ...pool, pool_name: 'Claude & GPT', remaining_5h_pct: 0, remaining_7d_pct: 72 },
+      { ...pool, pool_name: 'Gemini', remaining_5h_pct: 45, remaining_7d_pct: 67 },
+    ],
+  } })
+  const [primary, secondary] = markup.split(/<details(?:\s[^>]*)?>/)
+  assert.match(primary, /实时.*Gemini.*aria-valuenow="45".*aria-valuenow="67"/)
+  assert.doesNotMatch(markup, /<details[^>]*\bopen\b/)
+  assert.match(secondary.split('</summary>')[0], /Claude &amp; GPT.*5 小时剩余.*0\.0%.*7 天剩余.*72\.0%/)
+  assert.match(secondary, /<\/summary>.*aria-valuenow="0".*aria-valuenow="72".*等效容量推算.*<\/details>/)
+})
+
+test('live windows count consumption across refills independently from the selected history', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const markup = render(QuotaCards, { data: {
+    cycle: { current: false, used_pct: 90, refills: [] },
+    probe_status: { last_seen_at: now, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: now,
+      remaining_5h_pct: 60, reset_5h_at: now + 3600, remaining_7d_pct: 75, reset_7d_at: now + 86400,
+      refills_5h: [{ at: now - 3600, added_pct: 80 }, { at: now - 1800, added_pct: 10 }],
+    }],
+  } })
+  const [short, week] = markup.split('7 天剩余</b>')
+  assert.match(short, /累计消耗 130\.0%.*最近补满后消耗 40\.0%/)
+  assert.match(short, /补满 2 次/)
+  assert.match(week, /累计消耗 25\.0%/)
+  assert.doesNotMatch(week, /最近补满后消耗/)
+})
+
+test('live balances can rebound before a refill is confirmed without losing consumption', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: now, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: now,
+      remaining_5h_pct: 100, reset_5h_at: now + 3600, used_5h_pct: 80,
+      remaining_7d_pct: 100, reset_7d_at: now + 86400, used_7d_pct: 115,
+      refills_7d: [{ at: now - 86400, added_pct: 70 }],
+    }],
+  } })
+  const [short, week] = markup.split('7 天剩余</b>')
+  assert.match(short, /aria-valuenow="100".*累计消耗 80.0%/)
+  assert.doesNotMatch(short, /补满 1 次/)
+  assert.match(week, /aria-valuenow="100".*累计消耗 115.0%.*补满 1 次.*最近补满后消耗 45.0%/)
+})
+
+test('live sparkline marks each refill at its position on the original cycle', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: now, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: now,
+      remaining_5h_pct: 60, reset_5h_at: now + 4500, remaining_7d_pct: 75, reset_7d_at: now + 86400,
+      refills_5h: [{ at: now - 9000, added_pct: 55 }, { at: now - 4500, added_pct: 25 }],
+    }],
+  } })
+  const [short, week] = markup.split('7 天剩余</b>')
+  assert.match(short, /<svg.*x1="25%".*<title>[^<]*补满 \+55\.0%<\/title>.*x1="50%".*<title>[^<]*补满 \+25\.0%<\/title>.*<\/svg>/)
+  assert.doesNotMatch(week, /补满 \+/)
+})
+
+test('the sparkline pace guide restarts at full on refill, keeping the original reset', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: now, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: now,
+      remaining_5h_pct: 60, reset_5h_at: now + 4500, remaining_7d_pct: 75, reset_7d_at: now + 86400,
+      refills_5h: [{ at: now - 4500, added_pct: 25 }],
+    }],
+  } })
+  const [short] = markup.split('7 天剩余</b>')
+  assert.match(short, /补满后进度 50\.0% · 匀速应剩余 50\.0%/)
+  assert.match(short, /<line x1="0%" x2="50%" y2="50%".*<line x1="50%" x2="100%" y2="100%"/)
+})
+
+test('5h capacity is available independently of settled weekly samples', () => {
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: null, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: 300,
+      remaining_5h_pct: 40, reset_5h_at: null, remaining_7d_pct: 75, reset_7d_at: null,
+      mixed_5h_usd: 12 }],
+  } })
+  assert.match(markup, /等效容量推算.*5h ~\$12.*7d.*样本积累中/)
+  assert.doesNotMatch(markup, /30d ~\$/)
+})
+
+test('capacity disclosure distinguishes standard and refill-adjusted amounts for the two live windows', () => {
+  const markup = render(QuotaCards, { data: {
+    probe_status: { last_seen_at: null, stale_after_minutes: 30 },
+    quota_pools: [{ pool_name: 'Gemini', captured_at: 300,
+      remaining_5h_pct: 40, reset_5h_at: 18000, remaining_7d_pct: 75, reset_7d_at: 604800,
+      mixed_5h_usd: 20, refills_5h: [{ at: 100, added_pct: 45 }, { at: 250, added_pct: 30 }],
+      capacity_estimate: { sufficient: true, mixed_weekly_usd: 70, mixed_monthly_usd: 300 },
+      refills_7d: [{ at: 250, added_pct: 10 }],
+    }],
+  } })
+  assert.match(markup, /标准.*5h ~\$20 · 7d ~\$70 · 30d ~\$300/)
+  assert.match(markup, /本轮 5 小时含补满.*≈\$35/)
+  assert.match(markup, /本轮 7 天含补满.*≈\$77/)
+  assert.doesNotMatch(markup, /本轮 30 天/)
+})
+
+test('capacity starts collapsed, with estimates or sample notices per pool and no combined total', () => {
   const pool = {
     captured_at: 300, remaining_5h_pct: null, reset_5h_at: null, remaining_7d_pct: 75, reset_7d_at: null,
   }
@@ -172,10 +277,12 @@ test('capacity starts collapsed and totals only pools with sufficient samples', 
     return render(Overview, { range: '5h' })
   }
   const markup = overview(estimate, cold)
-  assert.match(markup, /全池混合估算 7d ~\$70 · 30d ~\$300.*隐藏走势图/)
-  assert.match(markup, /等效容量推算.*7d ~\$70 · 30d ~\$300.*aria-expanded="false">展开/)
-  assert.match(markup, /样本积累中/)
+  assert.match(markup, /Gemini.*等效容量推算.*7d ~\$70 · 30d ~\$300.*aria-expanded="false">展开/)
+  assert.match(markup, /Claude &amp; GPT.*样本积累中/)
+  assert.doesNotMatch(markup, /全池混合估算/)
   assert.doesNotMatch(markup, /未解释残差|hidden-model|NNLS/)
-  assert.match(overview(estimate, estimate), /全池混合估算 7d ~\$140 · 30d ~\$600/)
+  const both = overview(estimate, { ...estimate, mixed_weekly_usd: 42, mixed_monthly_usd: 180 })
+  assert.match(both, /Gemini.*7d ~\$70 · 30d ~\$300.*Claude &amp; GPT.*7d ~\$42 · 30d ~\$180/)
+  assert.doesNotMatch(both, /全池混合估算|\$112|\$480/)
   assert.doesNotMatch(overview(cold), /全池混合估算/)
 })
